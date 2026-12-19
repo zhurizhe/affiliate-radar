@@ -17,6 +17,8 @@ A program's existence or high advertised commission does not establish demand, c
 
 ## Project status
 
+中文规划文档 · [需求规格](docs/requirements.md) · [产品文档](docs/product.md) · [测试计划](docs/test-plan.md) · [测试用例](docs/test-cases.md)
+
 **Pre-development / feasibility research.** No collector, CLI, database, integration or hosted service is currently released. The following roadmap is planned, not implemented.
 
 | Phase | Scope |
