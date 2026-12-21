@@ -1,0 +1,36 @@
+[
+  {
+    "source": "demo",
+    "source_id": "A",
+    "merchant": "Pine",
+    "source_url": "https://example.org/A/2026-01-12",
+    "observed_at": "2026-01-12T00:00:00Z",
+    "product": null,
+    "category": "backup",
+    "tags": [
+      "backup",
+      "storage"
+    ],
+    "channel": "N1",
+    "market": "US",
+    "promotion": [
+      "content"
+    ],
+    "commission": {
+      "mode": "percent",
+      "amount": 25
+    },
+    "event": "sale",
+    "recurring": true,
+    "duration": "first 12 months",
+    "conditions": null,
+    "restrictions": [
+      "No branded keyword bidding"
+    ],
+    "cookie_days": 0,
+    "payout": {
+      "amount": 50,
+      "currency": "USD"
+    }
+  }
+]

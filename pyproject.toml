@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "affiliate-radar"
+version = "0.2.0rc1"
+license = "MIT"
+license-files = ["LICENSE"]
+description = "Local research on affiliate program terms"
+requires-python = ">=3.11"
+
+[project.scripts]
+radar = "affiliate_radar.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project.optional-dependencies]
+openaffiliate = ["PyYAML>=6.0.2,<7"]

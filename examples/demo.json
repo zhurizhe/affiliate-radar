@@ -1,0 +1,160 @@
+[
+  {
+    "source": "demo",
+    "source_id": "A",
+    "merchant": "Pine",
+    "source_url": "https://example.org/A",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "category": "backup",
+    "tags": [
+      "backup",
+      "storage"
+    ],
+    "promotion": [
+      "content"
+    ],
+    "event": "sale",
+    "payout": {
+      "amount": 50,
+      "currency": "USD"
+    },
+    "channel": "N1",
+    "market": "US",
+    "cookie_days": 30,
+    "recurring": true,
+    "commission": {
+      "mode": "percent",
+      "amount": 20
+    },
+    "duration": "first 12 months",
+    "conditions": null,
+    "signup_url": "https://example.org/apply/A",
+    "restrictions": [
+      "No branded keyword bidding"
+    ]
+  },
+  {
+    "source": "demo",
+    "source_id": "B",
+    "merchant": "Pine",
+    "source_url": "https://example.org/B",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "category": "backup",
+    "tags": [
+      "backup"
+    ],
+    "promotion": [
+      "content"
+    ],
+    "event": "sale",
+    "payout": {
+      "amount": 50,
+      "currency": "USD"
+    },
+    "channel": "N2",
+    "market": "US",
+    "cookie_days": 60,
+    "recurring": false,
+    "commission": {
+      "mode": "fixed",
+      "amount": 15,
+      "currency": "USD"
+    },
+    "duration": null,
+    "conditions": "first order",
+    "signup_url": null,
+    "restrictions": null
+  },
+  {
+    "source": "demo",
+    "source_id": "C",
+    "merchant": "Pine",
+    "source_url": "https://example.org/C",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "category": "backup",
+    "tags": [
+      "storage"
+    ],
+    "promotion": [
+      "content"
+    ],
+    "event": "sale",
+    "payout": {
+      "amount": 50,
+      "currency": "USD"
+    },
+    "channel": "N1",
+    "market": "GB",
+    "cookie_days": 30,
+    "recurring": true,
+    "commission": {
+      "mode": "percent",
+      "amount": 20
+    },
+    "duration": "first 6 months",
+    "conditions": null,
+    "signup_url": null,
+    "restrictions": null
+  },
+  {
+    "source": "demo",
+    "source_id": "D",
+    "merchant": "Oak",
+    "source_url": "https://example.org/D",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "category": "backup",
+    "tags": null,
+    "promotion": [
+      "content"
+    ],
+    "event": "sale",
+    "payout": {
+      "amount": 50,
+      "currency": "USD"
+    },
+    "channel": "N1",
+    "market": "US",
+    "cookie_days": null,
+    "recurring": false,
+    "commission": {
+      "mode": "percent",
+      "amount": 0
+    },
+    "duration": null,
+    "conditions": null,
+    "signup_url": null,
+    "restrictions": null
+  },
+  {
+    "source": "demo",
+    "source_id": "E",
+    "merchant": "Elm",
+    "source_url": "https://example.org/E",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "category": "backup",
+    "tags": [
+      "backup",
+      "backup"
+    ],
+    "promotion": [
+      "content"
+    ],
+    "event": "sale",
+    "payout": {
+      "amount": 50,
+      "currency": "USD"
+    },
+    "channel": "N1",
+    "market": "US",
+    "cookie_days": 0,
+    "recurring": false,
+    "commission": {
+      "mode": "percent",
+      "amount": 10
+    },
+    "duration": null,
+    "conditions": null,
+    "signup_url": null,
+    "restrictions": null
+  }
+]

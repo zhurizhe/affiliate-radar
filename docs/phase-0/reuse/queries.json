@@ -1,0 +1,12 @@
+[
+  {"id":"Q01","cookie_min":60},
+  {"id":"Q02","category":"Marketing","cookie_min":30},
+  {"id":"Q03","category":"Developer Tools","recurring":true},
+  {"id":"Q04","percent_min":30,"cookie_min":60},
+  {"id":"Q05","approval":"auto","cookie_min":30},
+  {"id":"Q06","network":"partnerstack","payout_usd_max":50,"recurring":true},
+  {"id":"Q07","category":"Productivity","approval":"manual","percent_min":20},
+  {"id":"Q08","category":"AI","cookie_min":30,"recurring":true,"percent_min":25},
+  {"id":"Q09","cookie_min":90,"payout_usd_max":25},
+  {"id":"Q10","market":"US","promotion":"content","cookie_min":30}
+]

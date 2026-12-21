@@ -1,0 +1,18 @@
+{
+  "rules": {
+    "fields": [
+      "commission"
+    ],
+    "direction": "up",
+    "minimum": "10",
+    "unit": "percentage_point"
+  },
+  "collection": {
+    "kind": "file",
+    "scope": {
+      "source": "demo",
+      "catalog": "synthetic-periods"
+    },
+    "complete": true
+  }
+}

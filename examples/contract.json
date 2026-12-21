@@ -1,0 +1,52 @@
+[
+  {
+    "source": "demo",
+    "source_id": "A",
+    "merchant": "Pine",
+    "source_url": "https://example.org/A",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "tags": [
+      "backup",
+      "storage"
+    ],
+    "commission": {
+      "mode": "percent",
+      "amount": 20
+    },
+    "cookie_days": 30
+  },
+  {
+    "source": "demo",
+    "source_id": "D",
+    "merchant": "Oak",
+    "source_url": "https://example.org/D",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "tags": null,
+    "commission": {
+      "mode": "percent",
+      "amount": 0
+    },
+    "cookie_days": {
+      "state": "UNKNOWN",
+      "reason": "not listed"
+    }
+  },
+  {
+    "source": "demo",
+    "source_id": "F",
+    "merchant": "Fir",
+    "source_url": "https://example.org/F",
+    "observed_at": "2026-01-10T00:00:00Z",
+    "tags": {
+      "state": "NA"
+    },
+    "commission": {
+      "mode": "percent",
+      "amount": 20
+    },
+    "cookie_days": {
+      "state": "ESTIMATED",
+      "value": 30
+    }
+  }
+]

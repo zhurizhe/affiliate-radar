@@ -1,0 +1,4 @@
+source,source_id,merchant,source_url,observed_at,tags,commission,cookie_days
+demo,A,Pine,https://example.org/A,2026-01-10T00:00:00Z,"[""backup"", ""storage""]","{""mode"": ""percent"", ""amount"": 20}",30
+demo,D,Oak,https://example.org/D,2026-01-10T00:00:00Z,null,"{""mode"": ""percent"", ""amount"": 0}","{""state"": ""UNKNOWN"", ""reason"": ""not listed""}"
+demo,F,Fir,https://example.org/F,2026-01-10T00:00:00Z,"{""state"": ""NA""}","{""mode"": ""percent"", ""amount"": 20}","{""state"": ""ESTIMATED"", ""value"": 30}"
