@@ -41,7 +41,7 @@ FROZEN = Grant("klibon", LIST_SHA, "CC-BY-4.0", ACTIONS)
 LIVE = Grant("klibon", "v1", "CC-BY-4.0", ACTIONS, online=True)
 
 
-def ingest(db, grant, version, read, *, metadata=None):
+def ingest(db, grant, version, read, *, metadata=None, _capture=None):
     grant.check(version)
 
     def checked():
@@ -57,4 +57,4 @@ def ingest(db, grant, version, read, *, metadata=None):
     rows = batch(items) if items else []
     require(rows or metadata is not None, "empty input")
     grant.check(version)
-    return save(db, rows, batch=metadata)
+    return save(db, rows, batch=metadata, _capture=_capture)

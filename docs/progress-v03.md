@@ -1,5 +1,7 @@
 # AffiliateRadar v0.3 执行记录
 
+**当前接手点**　[2026-12-22 监测修订开发交接](handoff-monitoring-2026-12-22.md)。下列记录对应各自当时的源码或候选包。历史通过记录不覆盖后续修订。
+
 计划：[development-plan.md](development-plan.md)。既有 04–25 的证据保留在 [progress.md](progress.md)。第 26–33 步为源码运行；第 34 步构建本地候选 0.2.0rc1，旧 0.1.0rc1 包保留。不发布。AC-28 真人对照保持未验证。
 
 ## 26 · PASS（契约与独立预期，不是软件监测验收）
@@ -316,3 +318,119 @@ radar --db work.sqlite3 export --format json --output full.json
 ## 后续队列
 
 35 已完成并验收；v0.3 计划（26–35）全部步骤完成，无剩余步骤。停在本地交付：未发布、未上传、未安装定时任务。后续发布、联网复测或新功能不在本轮范围。
+
+## 审核修复（2026-12-21，8 项）
+
+发布前审核（范围：0.2.0rc1 当前工作区源码；离线测试与独立反例；未做真实联网采集，未改代码）报告 8 项问题：4 项高优先级、4 项中低优先级。本轮仅修复源码、补充回归测试并同步文档；未联网、未重建候选包、未发布。
+
+| 审核问题 | 原因与修复 | 回归测试 |
+| --- | --- | --- |
+| 旧库自动升级遗漏历史事件（高） | `store.write_db` 自动迁移 v0/v2（或缺少修订的旧库）时只为本次触碰的计划调用 `revise`；现回填所有有观察但无修订的计划（`historical=1`），`upgrade` 同步按历史事件回填 | `test_checks.LegacyDatabase.test_import_auto_upgrade_backfills_all_plans_before_check` |
+| 新增列表证据改变原有观察的覆盖范围（高） | 原完整行观察无 evidence 行，后补同刻 `list`/`detail` 证据时 `extras or [{}]` 退化为列表覆盖；`store.add` 为既有完整观察补 `{}` 哨兵，完整行后补到批量观察时同样补哨兵 | `test_events.ObservedEvents.test_later_list_evidence_keeps_plain_observation_coverage`、`test_plain_row_after_list_evidence_adds_full_coverage` |
+| 并发导入导致重复报告（高） | `events.query` 的 `last_seq` 与修订行读取不在同一事务快照；现显式 `BEGIN` 并在同一读事务内完成全部读取 | `test_events.ObservedEvents.test_revision_query_reads_consistent_snapshot` |
+| 暂时缺席的计划可能永久漏报（高） | `checks.check` 非基线分支丢弃了已跟踪但暂离清单计划的新增事件，同时推进游标；现按已跟踪成员保留其 `seq > cursor` 的活跃事件，缺席仍单列 | `test_checks.ScopeIsolation.test_tracked_plan_absent_from_manifest_still_reports_other_import_changes` |
+| 定时脚本无法自动恢复待写报告（中低） | `examples/check-cron.sh` 每次生成新输出路径，与 pending 记录的原路径不符；现检测 `$RADAR_STATE.pending` 并复用其中 `output`，读取失败时回退原逻辑 | `test_checks.CronExample.test_cron_script_recovers_pending_report_after_write_failure` |
+| 批次空值处理异常（中低） | `checks.acquire` 对 `list_coverage: null` 调用 `.get` 抛出 `AttributeError`；现按未声明覆盖处理（`or {}`） | `test_checks.Baselines.test_null_batch_coverage_is_treated_as_unspecified` |
+| 十进制精度提前丢失（中低） | `files.decode` 未指定 `parse_float`，`29.999999999999999` 先变为浮点 30；现以 `Decimal` 解析，`model.number`/`canonical`、存储与事件读取、规则阈值、检索过滤与 JSON 导出均保持精确十进制 | `test_signals.SignalRules.test_decimal_amounts_and_thresholds_are_exact`、`test_query.Search.test_decimal_filter_thresholds_are_exact` |
+| CSV 导出丢失冲突状态（中低） | `tables.point_text`/`plan_text` 冲突分支按显示文本去重，估计值与观察值同为 30% 时合并为 `30%`；现冲突内保留状态标记（如 `ESTIMATED: 30% \| 30%`） | `test_tables.Tables.test_conflict_keeps_estimated_and_observed_same_value_distinct` |
+
+实际验证（离线，2026-12-21）：
+
+1. 源码测试：`PYTHONPATH=src python3.11 -m unittest discover` → 134 项通过、1 项跳过（未配置外部旧库）；带真实旧库副本 `PYTHONPATH=src RADAR_OFFLINE=1 RADAR_LEGACY_TEST_DB="$PWD/../research/v02/list13.sqlite3" python3.11 -m unittest discover` → 134 项通过、0 跳过。原 124 项全部保持通过，新增 10 项回归。
+2. 真实 65 条旧库副本（临时副本，原件未改）复测审核场景：重放 1 条后自动升级并回填 65 个计划的 65 条修订；首轮检查基线 65 行/65 个计划；再次重放全部 65 条后次轮 `EMPTY_WINDOW`、`new_events` 0、历史修订 0、无撤回。
+3. 数值阈值端到端（rule-save + 两轮 check）：`minimum` 为 JSON 数值 `30.000000000000001`、实际涨幅 30 时输出 `NO_MATCH`，规则文件保留 `30.000000000000001`；`29.999999999999999` 入库后仍小于 30。
+4. 未测项：`NOT_TESTED`——候选 ZIP 未重建（`local-builds/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip` 仍为修复前构建，发布前需按新源码重建并复核）；真实并发进程压测（本次以单连接事务快照与代理注入反例验证）；真实联网采集、系统级断网、其他操作系统/Python 版本同第 35 步。
+
+## 审核修复（2026-12-21，扩展检查 4 项）
+
+发布前扩展检查（范围：0.2.0rc1 当前工作区源码；离线测试与独立反例；未改代码）在前一轮 8 项修复之上又报告 4 项问题：3 项高优先级、1 项中优先级。本轮同样只修复源码、补充回归测试并同步文档；未联网、未重建候选包、未发布。
+
+| 审核问题 | 原因与修复 | 回归测试 |
+| --- | --- | --- |
+| 已升级至 v3 的旧库无法自动修复（高） | 前一轮只在导入写事务中回填缺失修订；修复前已由旧版自动升级到 v3 的库（仅个别计划有修订）在 `check` 时被 `upgrade` 的 `version == 3` 早退跳过，首轮基线只含 1 个计划，再导入后其余计划的历史修订以新 seq 被报为历史命中。现 `store.upgrade` 对 v3 库检测有观察但无修订的计划，先备份（`check-backup-*`）再按 `historical=1` 回填；`check` 在读取事件前完成自愈 | `test_history.HistoricalStorage.test_v3_upgrade_heals_plans_missing_revisions`、`test_checks.LegacyDatabase.test_already_v3_database_missing_revisions_is_healed_before_baseline` |
+| 并发新增计划仍会漏报（高） | 原 `check` 先读成员清单再单独读修订日志，两次读取之间提交的新计划进入游标却不在成员中，下一轮成为新成员时 `seq <= cursor` 被归入基线。现 `upgrade` 提前到采集之前；`database` 集合在同一只读事务内读取计划清单与修订日志；`file`/`klibon` 在导入写事务内捕获修订快照（`save(..., _capture=...)`），写事务之后提交的修订不推进本轮游标 | `test_checks.FailuresAndConcurrency.test_database_plan_added_during_check_is_reported_not_baselined`、`test_checks.FailuresAndConcurrency.test_file_plan_added_after_import_is_reported_when_it_enters_manifest` |
+| 不同批次的字段覆盖相互污染（高） | 原 `timeline` 对同一观察正文的所有关联批次取 `field_coverage` 并集，B 批重复导入同一行时其更宽的列表覆盖被套到 A 批证据上，A 的佣金上涨 10 个百分点变成 UNKNOWN 不可比。现新增 `evidence_batches` 归属表（`CREATE TABLE IF NOT EXISTS`，新建/升级/写入时创建；旧库无归属的证据回退原并集逻辑），每条 evidence 只采用引入它的批次的字段覆盖；重复行不改变既有证据的归属 | `test_events.ObservedEvents.test_batch_coverage_stays_with_the_batch_that_introduced_evidence` |
+| Decimal 改造破坏旧数据去重兼容性（中） | 旧库正文由 `json.dumps(float)` 生成（如 `1e-05`、`1.0`），精确十进制改造后同值新正文为 `0.00001`、`1`，重复导入会新增观察。现 `model.decimal_text` 在 float 文本能无损还原该十进制值时沿用旧文本，无法无损表示（如 `29.999999999999999`、超大指数）时保留精确十进制文本 | `test_model.Validation.test_decimal_text_reuses_lossless_legacy_float_format`、`test_history.HistoricalStorage.test_legacy_float_bodies_stay_deduplicated_with_exact_decimals` |
+
+实际验证（离线，2026-12-21）：
+
+1. 源码全量测试：`PYTHONPATH=src RADAR_OFFLINE=1 RADAR_LEGACY_TEST_DB="$PWD/../research/v02/list13.sqlite3" python3.11 -m unittest discover` → 141 项通过、0 跳过；不配置外部旧库时 141 项通过、1 跳过。新增 7 项回归。
+2. 四个反例逐一复测：① 真实 65 条旧库副本模拟旧版 v3 仅 1 条修订 → 首轮 `BASELINE` 65 行/65 计划并生成 `check-backup-*`，重放全部 65 条后次轮 `EMPTY_WINDOW`、历史修订 0；② 数据库规则在 `upgrade` 钩子中并发导入新计划 → 当轮以 `new_events` 报出 `first_observed`；文件规则在保存提交后并发导入新计划 → 当轮游标不推进，计划进入清单的下一轮报出；③ 批次 B 重复导入同一列表行（更宽列表覆盖）→ A 的 +10 佣金事件保持 `comparable`，B 引入的新证据版本仍用 B 的覆盖；④ 旧正文含 `1e-05` 与 `1.0` 的库重导同一文件 → `inserted=0, duplicates=1`，观察与修订不变。
+3. 未测项：`NOT_TESTED`——候选 ZIP 未重建（`local-builds/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip` 仍为修复前构建，发布前需按新源码重建并复核）；真实多进程并发压测（本次以事务内快照与钩子注入反例验证）；真实联网采集、系统级断网、其他操作系统/Python 版本同第 35 步。
+
+## 审核修复（2026-12-22，本轮 5 项，冻结范围）
+
+按复审建议冻结本轮范围：修复 F01–F05；另 2 项（旧库升级产生历史命中、检查失败仍升级数据库）按要求暂不纳入。本轮只修改源码、补充回归测试并同步记录，未重建候选包、未发布。
+
+| 编号 | 问题与修复 | 回归测试 |
+| --- | --- | --- |
+| F01 P1 | 批次覆盖受导入顺序影响：`evidence_batches` 改为按（证据, 批次）记录多条归属关系；`store.timeline` 对同一证据取所有归属批次字段覆盖的交集，旧库无归属时按 `batch_observations` 关联批次同样取交集，正序/逆序/重复导入一致。旧库缺少归属表时 `events.query` 按新规则派生有效事件，`store.upgrade`/`write_db` 在备份后补表并按新规则重算修订 | `test_events.ObservedEvents.test_batch_coverage_is_deterministic_across_import_orders_and_legacy_databases` |
+| F02 P1 | 保存规则导出超出监测范围：`signals.query` 增加 `collection` 范围过滤（`database` 全库、`file` 按 `scope.source`、`klibon` 按目录或 slugs），`export-signals --rule` 透传保存规则的 `collection` | `test_tables.Tables.test_saved_rule_export_respects_collection_scope` |
+| F03 P1 | 空目录基线漏报：`checks.acquire` 返回成功采集声明的来源（`klibon` 固定声明、`file` 含行与批次来源、`database` 由计划推导），`checks.check` 不再仅从成员列表推断来源 | `test_checks.Baselines.test_empty_directory_check_baselines_declared_source_and_reports_first_member` |
+| F04 P2 | CSV 冲突信息丢失：`tables` 冲突文本按（状态, 原始值 canonical）去重；显示文本相同时附加原始结构 JSON 以区分版本 | `test_tables.Tables.test_conflict_keeps_different_structures_with_same_display_text` |
+| F05 P3 | Decimal 异常未捕获：`files.decode` 捕获 `decimal.InvalidOperation` 并转换为 `Invalid`，`import` 退出 2、`check` 退出 3，无异常堆栈 | `test_checks.InputErrors.test_extreme_decimal_is_reported_as_input_error` |
+
+实际验证（离线，2026-12-22）：
+
+1. 源码全量测试：`PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -m unittest discover` → 146 项通过、1 跳过（原 141 项 + 新增 5 项回归）；带真实旧库副本 `RADAR_LEGACY_TEST_DB="$PWD/../research/v02/list13.sqlite3"` → 146 项通过、0 跳过。旧库原件 SHA-256 前后一致 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。
+2. 上轮复现脚本 `repro.py` 复跑：F01 正序、逆序、重复导入及旧库（旧库双批次、旧库 A + 新代码 B）最终有效事件均为 `[["10","comparable"]]`；F02 保存规则导出仅含 `demo:A`，`other:X` 不再出现；F03 空目录首轮基线 `sources=["klibon"]`，次轮新增 A 报 `MATCH` 1 条；F04 冲突 `after`/`scope_tags` 同时保留 `["alpha","beta"]` 与 `["alpha; beta"]` 两种结构；F05 `import` 退出 2、`check` 退出 3 且无堆栈。原复现中“检查失败仍升级数据库”（`version_after=3`）按要求暂缓，行为保持原样。
+3. 未测项：`NOT_TESTED`——候选 ZIP 未重建（`local-builds/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip` 仍为修复前构建，发布前需按新源码重建并复核）；真实联网采集、系统级断网、其他操作系统/Python 版本同第 35 步。
+
+## 2026-12-22 · 监测设计复核与下轮基线
+
+上轮 5 个原始反例已在当时源码通过。新增 [10 项回归测试](../tests/test_monitoring_regressions.py) 后，带旧库副本的离线全套共 156 项，152 通过、4 失败、0 跳过。两项为旧批次追加独立证据，一项为旧库只读修订引用，一项为旧空目录状态。F02 曾将历史导出和单轮名单直接比较，P1 定级已撤回。F04 与 F05 保留回归。
+
+进一步对照在临时库执行了 5 组输入，每组跑 AB、BA、ABB、BAA。批次覆盖声明相同，乙覆盖佣金但金额为空时，仅补充 ACTIVE 证据就让佣金从 +10 命中变为不可比。原先“所有关联批次取交集”的规则不能保证无关字段互不干扰。修订目标是两种状态均不可比。预期、旧断言调整依据及命令见[开发交接](handoff-monitoring-2026-12-22.md)。
+
+本次只修订产品、需求、契约、验收及交接文档。新设计尚未实施，补充用例尚未整体验收，未重建候选包或发布。
+
+## 2026-12-22 · 监测修订实施与离线验收（本轮）
+
+按[开发交接](handoff-monitoring-2026-12-22.md)完成第 1–5 步，仅修改源码、测试与记录；未联网、未重建候选包、未发布。原先暂缓的“旧状态升级后出现历史命中”和“失败检查在输入校验前升级库”两项仍单列，未纳入本次修复，不宣称已解决。
+
+| 步骤 | 实现 | 结果 |
+| --- | --- | --- |
+| 1 预期锁定 | 按 §3 对照表（5 组输入 × AB/BA/ABB/BAA）与 AC-29a/30a/31a/31b/35a/39a/41a 新增/改写断言；拆分 `test_events` 两处旧断言；重做旧库修订夹具（旧并集、旧交集 +10、内容相同对照） | 修复前新回归 22 项中 10 个方法失败（含 4 个子测试），`test_events` 2 项失败；AC-39a/41a 已满足 |
+| 2 字段取证与旧库归属 | `store.timeline` 按每个证据版本的归属批次合并字段覆盖（不再对整条正文取交集或把旧批次拼到所有版本）；`resolve_body_attributions` 在接纳新证据前恢复唯一可判归属，多候选记入 `attribution_reviews` 并保守参与冲突判断；`schema_meta.revision_rule=2` 标记旧交集结果，首次写入/升级先备份再重算 | AC-31a/31b、AC-29a 通过；无归属表、旧单归属表、多归属表及歧义、备份恢复、中断回滚、精确重放均有断言 |
+| 3 修订身份 | `events.query` 有效视图始终由字段事实重算，仅当内容与最新活跃修订完全一致才复用 `revision/seq/recorded_at`，否则 `derived=true` 且持久字段为空；升级保留旧修订只追加变化 | AC-30a 内容相同/不同、只读不改库、升级两次幂等、迟到同值撤回可追溯通过 |
+| 4 空目录旧状态 | `checks.check` 仅在旧状态可证明为同一成功的 Klibon 全目录（规则/库/范围匹配、`members=[]`、`tracked=[]`、`sources=[]`）时恢复来源 `klibon` | AC-35a 新旧状态、首次失败、范围变化均通过；原范围隔离与恢复测试保持通过 |
+| 5 导出对账 | 核对 `signals.collection_ids/evaluate`、`tables.export_signals` 与 CLI，未改实现 | AC-39a/41a 按固定 ID、来源范围、实际监测轮次与阈值分别对账通过 |
+
+验证结果（离线 CPython 3.11.13）：
+
+1. 修复前基线：`tests.test_monitoring_regressions` 10 项 6 通过 4 失败；相关测试 81 项通过；全量 156 项 152 通过 4 失败。
+2. 修复后：`tests.test_monitoring_regressions` 22 项全通过；相关测试 82 项全通过；全量 **169 项通过、0 失败、0 跳过**（带真实 65 条旧库副本 `RADAR_LEGACY_TEST_DB="$PWD/../research/v02/list13.sqlite3"`，旧库原件 SHA-256 前后一致 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`）。`git diff --check` 无输出。
+3. 独立 CLI 对账（仅调用 `radar` CLI 与标准 json/csv/sqlite3 模块，期望手工列出）：20 组 AC-31 组合、AC-29a 三路径、AC-30a 只读/升级/幂等/备份恢复/迟到撤回、AC-39a 固定名单与来源范围、AC-41a 四轮监测与阈值 21、真实旧库副本只读与升级后基线/重放/导出全部通过。证据：仓外 `../research/v03/monitoring-revision-20261222/`（`reconcile.py`、`reconcile.log`、`reconcile-result.json`、`pre-fix-*.log`、`post-fix-*.log`、`version-ids.txt`、`review-notes.md`）。
+4. 正式审核（自审，非独立第三方；依据产品/需求/契约 2/用例/测试计划逐条核对并复跑独立对账）：未发现违反验收条款的差异，首轮通过。审核边界见证据目录 `review-notes.md`。
+
+未测项：`NOT_TESTED`——候选 ZIP 重建与安装包复核（本轮范围明确不含，旧 ZIP 早于修复，不能替代新源码验收）；真实联网 Klibon 采集/检查（本轮离线）；其他操作系统或 Python 版本；大规模数据性能；AC-28 真人对照仍未验证（不阻塞软件验收）。
+
+## 2026-12-23 · 监测组合回归修复（本轮）
+
+按 12 月 23 日六组组合回归（AC-31c、AC-29b、AC-29c、AC-29d、AC-30b、AC-39b）修复源码，未改动文档判据与测试预期，未联网、未重建候选包、未发布。原先暂缓的“旧状态升级后出现历史命中”和“失败检查在输入校验前升级库”仍未处理。
+
+| 问题 | 根因与修复 | 对应用例 |
+| --- | --- | --- |
+| P1 旧库完整行覆盖丢失 | `store.timeline` 与 `recover_legacy_attributions` 对“旧库仅存列表扩展、但关联了无分种类覆盖的成功批次”的正文补回完整行版本及归属（迁移时写入 `{}` 证据与 `evidence_batches`，只读在内存同规则处理），佣金为空按 UNKNOWN 阻断跨期涨跌；仅有列表批次或无完整行批次时不推断 | AC-31c |
+| P1 旧批次歧义干扰新增明确证据 | 未决归属不再把候选批次的覆盖并入每个候选版本；仅当某未决批次覆盖字段且所有可行候选版本状态和值一致时，以行级 `certain` 字段事实参与取值与冲突判断；候选不一致时只保留候选与原因，不报关闭/涨跌、不制造冲突，也不抵消后来明确归属的证据 | AC-29b |
+| P2 完整行批次归属错误 | 无分种类覆盖的完整行版本优先采用自身 `evidence_batches` 归属（新库 D/E 各自版本只列自己的批次）；仅在无显式归属时回退到关联的完整行批次 | AC-29c |
+| P2 自动升级撤回证据错误 | `events.revise` 撤回证据改为引用不晚于被撤回结论时点的观察（含迁移恢复的观察），不再只列触发本次导入的新观察 | AC-30b |
+| P2 并发读取不一致 | `store.timeline` 显式 `BEGIN` 单读事务；`signals.query` 在同一只读事务内读取范围名单、事件、修订与批次覆盖（`collection_ids`/`collection_coverage` 支持复用连接）；`tables.export_signals` 在同一事务内读取事件与计划商户字段 | AC-39b |
+| P3 schema 2 升级不完整 | `store.upgrade` 的 schema 2 路径在首次升级事务内调用 `recover_legacy_attributions` 后再重算修订，首次提交即持久保存归属；第二次升级返回 `upgraded=false` 且不创建备份 | AC-29d |
+
+补充：`RULE_VERSION` 升至 `"3"`，`pending_attribution` 同时识别“旧库仅存列表扩展且完整行批次尚未归属”的待迁移库，使上一版已升级的库也能复核。旧库原件 SHA-256 前后一致 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。
+
+验证结果（离线 CPython 3.11.13，带真实 65 条旧库副本）：
+
+1. 修复前基线：`tests.test_monitoring_boundaries` 9 项方法中 8 项失败（报告 17 条子测试失败）；全量 178 项 170 项通过（8 个方法失败，0 跳过）。
+2. 修复后：`tests.test_monitoring_boundaries` 9 项全通过；`tests.test_monitoring_regressions` 22 项全通过；相关调用方 82 项全通过；全量 **178 项通过、0 失败、0 跳过**（退出码 0）。`git diff --check` 无输出。
+3. 独立 CLI 对账（仅调用 `radar` CLI 与标准 json/csv/sqlite3，期望手工列出）：AC-31c 只读/自动/显式升级与重放、AC-29b 自动/显式与后续 ACTIVE 冲突、AC-29c 正反顺序与重放、AC-29d 显式/自动首次升级与二次幂等、AC-30b 显式/自动撤回证据与重放均通过。AC-39b 由 `test_monitoring_boundaries.ReadSnapshots` 用真实 SQLite 写事务在读取之间提交验证。证据目录（仓外）：`../research/v03/monitoring-boundaries-20261223/`（`reconcile.py`、`reconcile.log`、`post-fix-tests.log`、`version-ids.txt`）。
+4. 未测项：`NOT_TESTED`——候选 ZIP 重建与安装包复核（本轮范围不含）；真实联网采集；其他操作系统或 Python 版本；大规模数据性能；AC-28 真人对照仍未验证（不阻塞软件验收）。
+
+## 2026-12-23 · Schema 4 设计与测试基线
+
+完成需求和契约修订、[存储与迁移设计](schema-4.md)、AC-42 至 AC-48 及自动化测试。第 5 步业务实现待开始，后续直接阅读[工作交接](handoff-schema-4.md)。保留前述各轮结果，仅适用于记录时的输入和版本。
+
+- 实测 a8eb017 的五组输入与四份合成旧库快照一致。AC-45 两组输入的旧记录逐表一致（排除 recorded_at），新库按实际采集分别得 +10 和未知。缺少原件的旧库保留待核。
+- 现有源码差异摘要未变。CPython 3.11.13 离线运行，含 65 条真实旧库副本。专项 16 个方法，4 通过、12 失败。全量 194 个方法，169 通过、25 失败、零跳过。60 条失败记录含子用例。调整前原 178 项通过。
+- 本轮没有实施 Schema 4、修改用户库或重建候选包。增量 DDL 仅在内存中验证。仓外证据位于 `../research/v03/schema4-design-20261223/`。

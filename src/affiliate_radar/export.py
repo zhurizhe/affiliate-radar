@@ -1,12 +1,11 @@
 """Create a new review file only after every row is successfully serialized."""
 import csv
-import json
 import os
 import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .model import Invalid, canonical
+from .model import Invalid, canonical, encode
 from .reports import membership
 
 COLUMNS = ("id", "merchant", "conditions", "status", "selection", "reasons", "by",
@@ -50,7 +49,7 @@ def table_cell(value):
 
 def serialize(stream, rows, fmt):
     if fmt == "json":
-        json.dump(rows, stream, ensure_ascii=False, allow_nan=False, sort_keys=True)
+        stream.write(encode(rows, ", ", ": "))
     else:
         writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
         writer.writerow(COLUMNS)

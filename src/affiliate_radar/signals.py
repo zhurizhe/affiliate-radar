@@ -1,13 +1,13 @@
 """User-defined signal rules; normalization and evaluation are pure and reusable."""
 from decimal import Decimal, InvalidOperation
 import re
-from contextlib import closing
-import json
+from contextlib import closing, nullcontext
 import sqlite3
 
 from . import events
+from .files import decode
 from .model import TOKEN, require, text
-from .store import history_arguments
+from .store import history_arguments, coverage_snapshot, timeline as store_timeline
 
 STATUSES = ("MATCH", "NO_MATCH", "INCOMPARABLE", "SCOPE_REVIEW")
 TYPES = ("first_observed", "field_changed", "closed")
@@ -35,7 +35,7 @@ def normalize_rules(value):
     require(unit is None or isinstance(unit, str) and (unit in ("percentage_point", "day") or re.fullmatch("[A-Z]{3}", unit)), "signal unit")
     minimum = value.get("minimum")
     if minimum is not None:
-        require(type(minimum) in (str, int, float), "signal minimum")
+        require(type(minimum) in (str, int, float, Decimal), "signal minimum")
         try:
             threshold = Decimal(str(minimum))
         except InvalidOperation:
@@ -131,38 +131,114 @@ def summarize(results):
     return {"outcome": outcome, "event_counts": event_counts, "plan_counts": plan_counts}
 
 
-def collection_coverage(path, rules):
+def coverage_from_snapshot(snapshot, rules):
     result = {"state": "UNKNOWN", "batches": []}
-    if not path.exists():
-        return result
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='collection_batches'").fetchone():
-            return result
-        for payload, in db.execute("SELECT body FROM collection_batches ORDER BY batch_id"):
-            batch = json.loads(payload)
-            if rules["sources"] and batch["source"] not in rules["sources"]:
+    for batch in snapshot.get("batches", []):
+        if rules["sources"] and batch["source"] not in rules["sources"]:
+            continue
+        if rules["ids"]:
+            linked = set(snapshot.get("links", {}).get(batch["batch_id"], ()))
+            if not linked.intersection(rules["ids"]):
                 continue
-            if rules["ids"]:
-                linked = {key for key, in db.execute("SELECT id FROM batch_observations WHERE batch_id=?", (batch["batch_id"],))}
-                if not linked.intersection(rules["ids"]):
-                    continue
-            coverage = {key: batch.get(key) for key in ("batch_id", "source", "scope", "scope_revision", "started_at", "completed_at", "outcome", "field_coverage")}
-            for kind in ("list", "detail"):
-                value = batch.get(kind + "_coverage")
-                coverage[kind] = {"count": len(value["ids"]), "complete": value["complete"]} if value else None
-            result["batches"].append(coverage)
+        coverage = {key: batch.get(key) for key in ("batch_id", "source", "scope", "scope_revision", "started_at", "completed_at", "outcome", "field_coverage")}
+        for kind in ("list", "detail"):
+            value = batch.get(kind + "_coverage")
+            coverage[kind] = {"count": len(value["ids"]), "complete": value["complete"]} if value else None
+        result["batches"].append(coverage)
     if result["batches"]:
         result["state"] = "OBSERVED"
     result["meaning"] = "stored collection scopes; timestamps may differ from the event window; no claim of complete market coverage"
     return result
 
 
-def query(path, value, *, status="match"):
+def collection_coverage(path, rules, _db=None):
+    if _db is None and not path.exists():
+        return {"state": "UNKNOWN", "batches": [],
+                "meaning": "stored collection scopes; timestamps may differ from the event window; no claim of complete market coverage"}
+    if _db is not None:
+        return coverage_from_snapshot(coverage_snapshot(_db), rules)
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        return coverage_from_snapshot(coverage_snapshot(db), rules)
+
+
+def filter_issues(issues, rules, ids=None):
+    selected = None
+    if rules.get("fields"):
+        selected = set(rules["fields"])
+        for field in list(selected):
+            for dep in events.BASIS.get(field, ()):
+                selected.add(dep)
+    elif rules.get("event_types") == ["closed"]:
+        selected = {"program_status"}
+    result = {}
+    for issue in issues:
+        field = issue["field"]
+        if selected is not None and field not in selected:
+            continue
+        plan_id = issue["plan_id"]
+        if ids is not None and plan_id not in ids:
+            continue
+        if rules.get("sources") and plan_id.split(":", 1)[0] not in rules["sources"]:
+            continue
+        if rules.get("ids") and plan_id not in rules["ids"]:
+            continue
+        if rules.get("start") is not None and issue["observed_at"] < rules["start"]:
+            continue
+        if rules.get("end") is not None and issue["observed_at"] >= rules["end"]:
+            continue
+        key = (plan_id, issue["observed_at"], field)
+        result[key] = {"plan_id": plan_id, "observed_at": issue["observed_at"], "field": field,
+                       "reason": issue["reason"], "batch_ids": sorted(set(issue["batch_ids"]))}
+    return [result[key] for key in sorted(result)]
+
+
+def collection_ids(path, collection, _db=None):
+    """Plan IDs admitted by a saved monitoring collection; None means all local plans."""
+    kind = collection.get("kind")
+    if kind == "database":
+        return None
+    if _db is None and not path.exists():
+        return []
+    connection = (nullcontext(_db) if _db is not None else
+                  closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)))
+    with connection as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='plans'").fetchone():
+            return []
+        ids = [key for key, in db.execute("SELECT id FROM plans ORDER BY id")]
+    if kind == "file":
+        source = (collection.get("scope") or {}).get("source")
+        if not isinstance(source, str):
+            return None
+        return [key for key in ids if key.split(":", 1)[0] == source]
+    if kind == "klibon":
+        if collection.get("directory"):
+            return [key for key in ids if key.startswith("klibon:")]
+        wanted = {"klibon:" + slug for slug in collection.get("slugs", [])}
+        return [key for key in ids if key in wanted]
+    return ids
+
+
+def query(path, value, *, status="match", collection=None, _db=None):
     rules = normalize_rules(value)
     require(status in ("all", *(s.lower() for s in STATUSES)), "signal status")
-    history = events.query(path, start=rules["start"], end=rules["end"])
+    if _db is None and path.exists():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            try:
+                return _query(path, rules, status, collection, conn)
+            finally:
+                conn.rollback()
+    return _query(path, rules, status, collection, _db)
+
+
+def _query(path, rules, status, collection, db):
+    ids = collection_ids(path, collection, _db=db) if collection is not None else None
+    history = events.query(path, ids=ids, start=rules["start"], end=rules["end"], _db=db)
     result = evaluate(history["rows"], rules)
     result["last_seq"] = history["last_seq"]
-    result["coverage"]["collection"] = collection_coverage(path, rules)
+    result["coverage"]["collection"] = collection_coverage(path, rules, _db=db)
+    rows = store_timeline(path, ids=ids, start=rules["start"], end=rules["end"], _db=db)["rows"]
+    issues = [issue for row in rows for issue in row.get("attribution_issues", [])]
+    result["coverage"]["attribution_issues"] = filter_issues(issues, rules, ids=ids)
     result["rows"] = [r for r in result["rows"] if status == "all" or r["status"].lower() == status]
     return result

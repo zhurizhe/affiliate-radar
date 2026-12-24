@@ -3,7 +3,6 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
-import json
 import os
 from pathlib import Path
 import sqlite3
@@ -14,7 +13,7 @@ from . import events, klibon, signals
 from .files import decode, read_file
 from .model import Invalid, TOKEN, canonical, require
 from .sources import Unavailable
-from .store import save, upgrade
+from .store import capture_snapshot, save, upgrade
 
 
 class CheckFailure(Unavailable):
@@ -156,34 +155,54 @@ def publish(pending_path, state_path, output, pending, state):
 
 
 def acquire(db, collection, input_path, batch_path, online, client):
+    """Collect the member manifest together with a revision snapshot from one consistent view."""
     kind = collection["kind"]
+    captured = {}
     if kind == "file":
         rows = read_file(input_path)
         meta = read_json(batch_path) if batch_path else None
-        result = save(db, rows, batch=meta)
+        result = save(db, rows, batch=meta, _capture=captured)
         ids = sorted({row["source"] + ":" + row["source_id"] for row in rows})
+        sources = {row["source"] for row in rows}
         complete = collection["complete"]
         scope = collection
         if meta:
+            sources.add(meta["source"])
             scope = dict(collection=collection, source=meta["source"], scope=meta["scope"], scope_revision=meta["scope_revision"])
-            if meta.get("list_coverage", {}).get("complete"):
-                ids = sorted(meta["source"] + ":" + key for key in meta["list_coverage"]["ids"])
+            list_coverage = meta.get("list_coverage") or {}
+            if list_coverage.get("complete"):
+                ids = sorted(meta["source"] + ":" + key for key in list_coverage["ids"])
                 complete = True
-        return result, ids, complete, scope
+        return result, ids, complete, scope, captured, sorted(sources)
     if kind == "klibon":
         if not online:
             raise Unavailable("Klibon requires explicit --online for this check")
-        result = klibon.collect(db, **{key: collection[key] for key in ("directory", "slugs", "page_size", "scope_revision")}, client=client)
+        result = klibon.collect(db, **{key: collection[key] for key in ("directory", "slugs", "page_size", "scope_revision")},
+                                client=client, _capture=captured)
         if collection["directory"]:
             ids = sorted("klibon:" + key for key in result["batch"]["list_coverage"]["ids"])
         else:
             ids = sorted("klibon:" + key for key in collection["slugs"])
-        return result, ids, True, collection
+        return result, ids, True, collection, captured, ["klibon"]
     if not db.exists():
         raise Unavailable("check database does not exist")
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-        ids = [key for key, in conn.execute("SELECT id FROM plans ORDER BY id")]
-    return None, ids, False, collection
+        # Members and revisions come from one read transaction, so a plan committed
+        # concurrently is either in both or in neither.
+        conn.execute("BEGIN")
+        try:
+            ids = [key for key, in conn.execute("SELECT id FROM plans ORDER BY id")]
+            captured = capture_snapshot(conn)
+        finally:
+            conn.rollback()
+    return None, ids, False, collection, captured, sorted({key.split(":", 1)[0] for key in ids})
+
+
+def check_coverage(captured, rule, tracked):
+    coverage = signals.coverage_from_snapshot(captured.get("collection_snapshot", {}), rule["rules"])
+    coverage["attribution_issues"] = signals.filter_issues(
+        captured.get("attribution_issues", []), rule["rules"], ids=set(tracked))
+    return coverage
 
 
 def check(db, rule_path, state_path, output, *, input_path=None, batch_path=None, online=False, client=None):
@@ -219,10 +238,13 @@ def check(db, rule_path, state_path, output, *, input_path=None, batch_path=None
                 require(db.exists() and identity(db) == pending["next_state"]["database"], "pending database identity changed")
                 return publish(pending_path, state_path, output, pending, state)
             require(not output.exists(), "check output already exists")
-            _, members, complete, scope = acquire(db, rule["collection"], input_path, batch_path, online, client)
-            # Upgrade a legacy database before recording a stable revision cursor; original bodies stay immutable.
-            upgrade(db, db.with_name(db.name + ".check-backup-" + uuid4().hex))
-            revision_log = events.query(db, revisions=True)
+            if rule["collection"]["kind"] == "database":
+                require(db.exists(), "check database does not exist")
+            if db.exists():
+                # Upgrade a legacy database before recording a stable revision cursor; original bodies stay immutable.
+                upgrade(db, db.with_name(db.name + ".check-backup-" + uuid4().hex))
+            _, members, complete, scope, revision_log, declared_sources = acquire(
+                db, rule["collection"], input_path, batch_path, online, client)
             high = revision_log["last_seq"]
             cursor = entry["last_seq"] if entry else 0
             require(high >= cursor, "check position exceeds database history")
@@ -230,7 +252,7 @@ def check(db, rule_path, state_path, output, *, input_path=None, batch_path=None
             for row in revision_log["rows"]:
                 latest[row["event_id"]] = dict(row, status=row.get("conclusion_status", row["status"]))
             current_members = set(members)
-            current_sources = {member.split(":", 1)[0] for member in current_members}
+            current_sources = set(declared_sources)
             scope_hash = digest(scope)
             if entry is None:
                 baseline_reason, full_baseline = "first_check", True
@@ -240,6 +262,13 @@ def check(db, rule_path, state_path, output, *, input_path=None, batch_path=None
                 full_baseline = False
                 previous_tracked = set(entry.get("tracked", entry["members"]))
                 previous_sources = set(entry["sources"])
+                collection = rule["collection"]
+                if (collection["kind"] == "klibon" and collection.get("directory") is True
+                        and entry.get("last_success_at") and entry["members"] == []
+                        and not previous_tracked and not previous_sources):
+                    # Older writers inferred sources from the empty member list.  The stored
+                    # successful empty directory proves the same Klibon source was checked.
+                    previous_sources = {"klibon"}
                 new_sources = current_sources - previous_sources
                 new_members = current_members - previous_tracked
                 baseline_reason = "source_expansion" if new_sources else None
@@ -261,9 +290,6 @@ def check(db, rule_path, state_path, output, *, input_path=None, batch_path=None
                             # A plan newly entering the monitored manifest has pre-existing stock history.
                             if plan_id in new_members:
                                 chosen.append(row)
-                            continue
-                        if plan_id not in current_members and not (
-                                row["historical"] or row["revision"] > 1 or row["change_kind"] != "created"):
                             continue
                         chosen.append(row)
                     elif (row["status"] == "retracted" and row["seq"] > cursor
@@ -316,8 +342,8 @@ def check(db, rule_path, state_path, output, *, input_path=None, batch_path=None
                 collection=rule["collection"], collection_failures=[],
                 previous_success_at=previous_success, successful_at=completed_at,
                 from_seq=cursor, through_seq=high,
-                coverage=signals.collection_coverage(db, rule["rules"]))
-            next_state = json.loads(canonical(state))
+                coverage=check_coverage(revision_log, rule, tracked))
+            next_state = decode(canonical(state))
             next_state["database"] = identity(db)
             next_state["rules"][key] = dict(
                 fingerprint=rule["fingerprint"], last_seq=high, last_success_at=completed_at,

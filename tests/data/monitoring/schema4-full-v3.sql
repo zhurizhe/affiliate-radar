@@ -1,0 +1,33 @@
+-- Synthetic v3. Reproduce with python3.11 -B -m tests.verify_schema4_fixtures
+PRAGMA user_version=3;
+BEGIN TRANSACTION;
+CREATE TABLE batch_observations(
+        batch_id TEXT REFERENCES collection_batches(batch_id), id TEXT, observed_at TEXT, body TEXT,
+        PRIMARY KEY(batch_id,id,observed_at,body),
+        FOREIGN KEY(id,observed_at,body) REFERENCES observations(id,observed_at,body)) WITHOUT ROWID;
+INSERT INTO "batch_observations" VALUES('D','demo:A','2026-01-11T00:00:00.000000Z','{"approval":{"state":"UNKNOWN"},"category":{"state":"OBSERVED","value":"backup"},"channel":{"state":"UNKNOWN"},"commission":{"state":"UNKNOWN"},"conditions":{"state":"UNKNOWN"},"cookie_days":{"state":"UNKNOWN"},"duration":{"state":"UNKNOWN"},"event":{"state":"OBSERVED","value":"sale"},"market":{"state":"UNKNOWN"},"merchant":"Pine","observed_at":"2026-01-11T00:00:00.000000Z","payout":{"state":"UNKNOWN"},"product":{"state":"UNKNOWN"},"promotion":{"state":"UNKNOWN"},"recurring":{"state":"OBSERVED","value":false},"refund":{"state":"UNKNOWN"},"restrictions":{"state":"UNKNOWN"},"signup_url":{"state":"UNKNOWN"},"source":"demo","source_id":"A","source_url":"https://example.org/A","tags":{"state":"UNKNOWN"},"updated_at":{"state":"UNKNOWN"},"verified":{"state":"UNKNOWN"},"verified_at":{"state":"UNKNOWN"},"website":{"state":"UNKNOWN"}}');
+CREATE TABLE collection_batches(batch_id TEXT PRIMARY KEY, body TEXT NOT NULL);
+INSERT INTO "collection_batches" VALUES('D','{"batch_id":"D","completed_at":"2026-01-11T00:00:00.000000Z","outcome":"SUCCESS","scope":{"catalog":"all"},"scope_revision":1,"source":"demo","started_at":"2026-01-11T00:00:00.000000Z"}');
+CREATE TABLE observation_evidence(
+        id TEXT, observed_at TEXT, body TEXT, evidence TEXT,
+        PRIMARY KEY(id,observed_at,body,evidence),
+        FOREIGN KEY(id,observed_at,body) REFERENCES observations(id,observed_at,body)) WITHOUT ROWID;
+INSERT INTO "observation_evidence" VALUES('demo:A','2026-01-11T00:00:00.000000Z','{"approval":{"state":"UNKNOWN"},"category":{"state":"OBSERVED","value":"backup"},"channel":{"state":"UNKNOWN"},"commission":{"state":"UNKNOWN"},"conditions":{"state":"UNKNOWN"},"cookie_days":{"state":"UNKNOWN"},"duration":{"state":"UNKNOWN"},"event":{"state":"OBSERVED","value":"sale"},"market":{"state":"UNKNOWN"},"merchant":"Pine","observed_at":"2026-01-11T00:00:00.000000Z","payout":{"state":"UNKNOWN"},"product":{"state":"UNKNOWN"},"promotion":{"state":"UNKNOWN"},"recurring":{"state":"OBSERVED","value":false},"refund":{"state":"UNKNOWN"},"restrictions":{"state":"UNKNOWN"},"signup_url":{"state":"UNKNOWN"},"source":"demo","source_id":"A","source_url":"https://example.org/A","tags":{"state":"UNKNOWN"},"updated_at":{"state":"UNKNOWN"},"verified":{"state":"UNKNOWN"},"verified_at":{"state":"UNKNOWN"},"website":{"state":"UNKNOWN"}}','{"program_status":{"state":"OBSERVED","value":"CLOSED"},"status_evidence":{"observed_at":"2026-01-11T00:00:00.000000Z","quote":"The program is closed.","url":"https://example.org/notice"}}');
+CREATE TABLE observations(
+                id TEXT REFERENCES plans(id), observed_at TEXT, body TEXT,
+                PRIMARY KEY(id,observed_at,body)) WITHOUT ROWID;
+INSERT INTO "observations" VALUES('demo:A','2026-01-11T00:00:00.000000Z','{"approval":{"state":"UNKNOWN"},"category":{"state":"OBSERVED","value":"backup"},"channel":{"state":"UNKNOWN"},"commission":{"state":"UNKNOWN"},"conditions":{"state":"UNKNOWN"},"cookie_days":{"state":"UNKNOWN"},"duration":{"state":"UNKNOWN"},"event":{"state":"OBSERVED","value":"sale"},"market":{"state":"UNKNOWN"},"merchant":"Pine","observed_at":"2026-01-11T00:00:00.000000Z","payout":{"state":"UNKNOWN"},"product":{"state":"UNKNOWN"},"promotion":{"state":"UNKNOWN"},"recurring":{"state":"OBSERVED","value":false},"refund":{"state":"UNKNOWN"},"restrictions":{"state":"UNKNOWN"},"signup_url":{"state":"UNKNOWN"},"source":"demo","source_id":"A","source_url":"https://example.org/A","tags":{"state":"UNKNOWN"},"updated_at":{"state":"UNKNOWN"},"verified":{"state":"UNKNOWN"},"verified_at":{"state":"UNKNOWN"},"website":{"state":"UNKNOWN"}}');
+CREATE TABLE plans(
+                id TEXT PRIMARY KEY, merchant TEXT NOT NULL, channel TEXT, market TEXT);
+INSERT INTO "plans" VALUES('demo:A','pine',NULL,NULL);
+CREATE TABLE signal_revisions(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, revision INTEGER NOT NULL,
+        plan_id TEXT NOT NULL, event_time TEXT NOT NULL, content TEXT NOT NULL,
+        recorded_at TEXT NOT NULL, change_kind TEXT NOT NULL, status TEXT NOT NULL, historical INTEGER NOT NULL,
+        UNIQUE(event_id,revision));
+INSERT INTO "signal_revisions" VALUES(1,'[2,"demo:A","closed",null,"2026-01-11T00:00:00.000000Z"]',1,'demo:A','2026-01-11T00:00:00.000000Z','{"after":{"evidence":[{"field_evidence":{"state":"OBSERVED","value":"CLOSED"},"observation_id":"8f80087ade954dfbb1f073e356d11bd3895c44501d2215698910242b93daff50","observed_at":"2026-01-11T00:00:00.000000Z","source_url":"https://example.org/A","status_evidence":{"observed_at":"2026-01-11T00:00:00.000000Z","quote":"The program is closed.","url":"https://example.org/notice"},"url":"https://example.org/A","version":null}],"observed_at":"2026-01-11T00:00:00.000000Z","value":{"state":"OBSERVED","value":"CLOSED"}},"before":null,"comparable":false,"delta":null,"direction":null,"event_id":"[2,\"demo:A\",\"closed\",null,\"2026-01-11T00:00:00.000000Z\"]","field":null,"observed_at":"2026-01-11T00:00:00.000000Z","plan_id":"demo:A","reason":"not_numeric","scope":{"category":{"state":"OBSERVED","value":"backup"},"tags":{"state":"UNKNOWN"}},"type":"closed","unit":null,"warnings":[]}','2026-12-23T01:09:03.829655Z','created','active',0);
+INSERT INTO "signal_revisions" VALUES(2,'[2,"demo:A","first_observed",null,"2026-01-11T00:00:00.000000Z"]',1,'demo:A','2026-01-11T00:00:00.000000Z','{"after":{"evidence":[{"observation_id":"8f80087ade954dfbb1f073e356d11bd3895c44501d2215698910242b93daff50","observed_at":"2026-01-11T00:00:00.000000Z","source_url":"https://example.org/A","version":null}],"observed_at":"2026-01-11T00:00:00.000000Z"},"before":null,"comparable":false,"delta":null,"direction":null,"event_id":"[2,\"demo:A\",\"first_observed\",null,\"2026-01-11T00:00:00.000000Z\"]","field":null,"observed_at":"2026-01-11T00:00:00.000000Z","plan_id":"demo:A","reason":"not_numeric","scope":{"category":{"state":"OBSERVED","value":"backup"},"tags":{"state":"UNKNOWN"}},"type":"first_observed","unit":null,"warnings":[]}','2026-12-23T01:09:03.829655Z','created','active',0);
+CREATE INDEX signal_plan ON signal_revisions(plan_id,event_id,revision);
+DELETE FROM "sqlite_sequence";
+INSERT INTO "sqlite_sequence" VALUES('signal_revisions',2);
+COMMIT;

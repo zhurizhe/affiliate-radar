@@ -9,10 +9,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from affiliate_radar import store
+from affiliate_radar import events, store
 from affiliate_radar.model import Invalid, canonical, normalize
 from affiliate_radar.monitoring import batch_metadata
 from tests.fixtures import demo, write
+from tests.legacy_layout import legacy_layout
 from tests.monitoring_cases import PERIODS, T1, T2, T3, row
 from tests.test_cli import CLI
 
@@ -54,7 +55,8 @@ class HistoricalStorage(unittest.TestCase):
         self.assertEqual(version(self.db), 0)
         self.assertTrue(all(v["program_status"] == {"state": "UNKNOWN"} for r in timeline["rows"] for v in r["versions"]))
         backup = self.work / "safe.sqlite3"
-        self.assertEqual(store.upgrade(self.db, backup), {"schema_version": 3, "upgraded": True})
+        with self.subTest(check="upgrade result"):
+            self.assertEqual(store.upgrade(self.db, backup), {"schema_version": 4, "upgraded": True})
         self.assertEqual(version(backup), 0)
         self.assertEqual(store.history(self.db, latest=True), original)
         self.assertEqual(store.save(self.db, records), dict(input=5, inserted=0, duplicates=5, conflicts=0))
@@ -64,6 +66,28 @@ class HistoricalStorage(unittest.TestCase):
         self.assertEqual(version(self.db), 0)
         self.assertEqual(store.history(self.db), records)
         self.assertEqual(self.db.read_bytes(), backup.read_bytes())
+
+    def test_v3_upgrade_heals_plans_missing_revisions(self):
+        records = list(map(normalize, demo()))
+        store.save(self.db, records)
+        with sqlite3.connect(self.db) as db:
+            legacy_layout(db)
+            db.execute("DELETE FROM signal_revisions WHERE plan_id != ?", ("demo:A",))
+            db.execute("UPDATE sqlite_sequence SET seq=1 WHERE name='signal_revisions'")
+        backup = self.work / "heal-backup.sqlite3"
+        with self.subTest(check="upgrade result"):
+            self.assertEqual(store.upgrade(self.db, backup), {"schema_version": 4, "upgraded": True})
+        self.assertEqual(version(backup), 3)
+        with self.subTest(check="stored schema"):
+            self.assertEqual(version(self.db), 4)
+        healed = events.query(self.db, revisions=True)["rows"]
+        self.assertEqual(sorted(r["event"]["plan_id"] for r in healed),
+                         ["demo:A", "demo:B", "demo:C", "demo:D", "demo:E"])
+        self.assertTrue(all(r["historical"] for r in healed if r["event"]["plan_id"] != "demo:A"))
+        again = self.work / "again.sqlite3"
+        with self.subTest(check="second upgrade result"):
+            self.assertEqual(store.upgrade(self.db, again), {"schema_version": 4, "upgraded": False})
+        self.assertFalse(again.exists())
 
     def test_upgrade_rollback_and_automatic_backup(self):
         records = [normalize(demo()[0])]
@@ -83,7 +107,8 @@ class HistoricalStorage(unittest.TestCase):
         automatic = self.db.with_name(self.db.name + ".v0.backup")
         self.assertEqual(version(automatic), 0)
         self.assertEqual(store.history(automatic), records)
-        self.assertEqual(version(self.db), 3)
+        with self.subTest(check="stored schema"):
+            self.assertEqual(version(self.db), 4)
         shutil.copyfile(automatic, self.db)
         with patch.object(store, "migrate", interrupted), self.assertRaises(sqlite3.OperationalError):
             store.save(self.db, records)
@@ -112,6 +137,37 @@ class HistoricalStorage(unittest.TestCase):
         with self.assertRaises(Invalid):
             store.upgrade(self.db, self.work / "future.sqlite3")
         self.assertFalse((self.work / "future.sqlite3").exists())
+
+    def test_legacy_float_bodies_stay_deduplicated_with_exact_decimals(self):
+        from decimal import Decimal
+        record = normalize(row(T1, 0.00001, raw={"note": 1.0}))
+
+        def legacy_value(value):
+            if isinstance(value, Decimal):
+                return float(value)
+            if isinstance(value, dict):
+                return {key: legacy_value(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [legacy_value(item) for item in value]
+            return value
+
+        body = json.dumps(legacy_value(record), ensure_ascii=False, sort_keys=True,
+                          allow_nan=False, separators=(",", ":"))
+        self.assertIn('"amount":1e-05', body)
+        self.assertIn('"note":1.0', body)
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE plans(id TEXT PRIMARY KEY, merchant TEXT NOT NULL, channel TEXT, market TEXT)")
+            db.execute("CREATE TABLE observations(id TEXT REFERENCES plans(id), observed_at TEXT, body TEXT, "
+                       "PRIMARY KEY(id,observed_at,body)) WITHOUT ROWID")
+            db.execute("INSERT INTO plans VALUES (?,?,?,?)", ("demo:A", *store.identity(record)))
+            db.execute("INSERT INTO observations VALUES (?,?,?)", ("demo:A", record["observed_at"], body))
+        store.upgrade(self.db, self.work / "decimal-backup.sqlite3")
+        revisions = events.query(self.db, revisions=True)
+        self.assertEqual(store.save(self.db, [record]), dict(input=1, inserted=0, duplicates=1, conflicts=0))
+        self.assertEqual(store.history(self.db), [record])
+        self.assertEqual(events.query(self.db, revisions=True), revisions)
+        versions = store.timeline(self.db, ids=["demo:A"])["rows"][0]["versions"]
+        self.assertEqual(len(versions), 1)
 
     def test_timeline_late_same_time_versions_timezone_and_identities(self):
         records = list(map(normalize, [PERIODS[2], PERIODS[0], PERIODS[1],
@@ -144,7 +200,10 @@ class HistoricalStorage(unittest.TestCase):
         store.save(self.db, [active, closed])
         historical = store.timeline(self.db)["rows"][0]
         self.assertEqual(historical["conflicts"], ["program_status"])
-        self.assertEqual(len(historical["versions"]), 2)
+        # Plain, ACTIVE and CLOSED have distinct submission records even without a batch.
+        with self.subTest(check="full row retained"):
+            self.assertCountEqual([v["program_status"].get("value") for v in historical["versions"]],
+                                  [None, "ACTIVE", "CLOSED"])
         snapshot = store.timeline(self.db)
         original_add = store.add
         def fail(db, record):
@@ -202,6 +261,12 @@ class HistoricalStorage(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
         backup = self.work / "real-backup.sqlite3"
         store.upgrade(self.db, backup)
+        with self.subTest(check="schema 4 and complete migrated facts"):
+            self.assertEqual(version(self.db), 4)
+            with sqlite3.connect(self.db) as conn:
+                self.assertEqual(conn.execute("""SELECT count(*) FROM observation_occurrences
+                    WHERE kind='full' AND batch_id IS NULL""").fetchone()[0], 65)
+                self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(store.save(self.db, baseline), dict(input=65, duplicates=65, inserted=0, conflicts=0))
         self.assertEqual(store.history(self.db), baseline)
         self.assertEqual(store.history(self.db, latest=True), snapshot)
@@ -235,8 +300,9 @@ class HistoryCommands(CLI):
     def test_explicit_upgrade_command(self):
         db = self.work / "radar.sqlite3"
         legacy(db, [normalize(row())])
-        self.assertEqual(self.call("upgrade", "--backup", self.work / "backup.sqlite3"),
-                         {"schema_version": 3, "upgraded": True})
+        with self.subTest(check="upgrade command"):
+            self.assertEqual(self.call("upgrade", "--backup", self.work / "backup.sqlite3"),
+                             {"schema_version": 4, "upgraded": True})
         self.assertEqual(version(self.work / "backup.sqlite3"), 0)
         self.assertEqual(len(self.call("history")["rows"]), 1)
 

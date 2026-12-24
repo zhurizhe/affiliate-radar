@@ -1,6 +1,6 @@
 """Evaluate only selected evidence, without combining incompatible amounts."""
-import math
-from .model import FIELDS, currency, require
+from decimal import Decimal, InvalidOperation
+from .model import FIELDS, currency, number, require
 
 STATUSES = ("match", "review", "exclude")
 MODES = ("percent", "fixed", "tiered", "hybrid", "conditional")
@@ -18,7 +18,7 @@ def add_filters(parser):
     parser.add_argument("--mode", choices=MODES)
     parser.add_argument("--recurring", action="store_true", default=None)
     parser.add_argument("--cookie-min-days", type=int)
-    parser.add_argument("--percent-min", type=float)
+    parser.add_argument("--percent-min")
     for flag in ("--payout-max", "--fixed-min"):
         parser.add_argument(flag, nargs=2, metavar=("AMOUNT", "CURRENCY"))
     parser.add_argument("--missing", choices=FIELDS)
@@ -37,14 +37,16 @@ def filters(args):
             require(value, label)
         if key in ("fixed_min", "payout_max"):
             try:
-                amount = float(value[0])
-            except ValueError:
+                amount = number(Decimal(value[0].strip()), label)
+            except InvalidOperation:
                 require(False, label)
-            require(amount >= 0 and math.isfinite(amount), label)
             currency(value[1], label)
             value = [amount, value[1]]
         if key == "percent_min":
-            require(value >= 0 and math.isfinite(value), label)
+            try:
+                value = number(Decimal(value.strip()), label)
+            except InvalidOperation:
+                require(False, label)
         if key == "cookie_min_days":
             require(value >= 0, label)
         if key == "market":

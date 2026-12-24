@@ -187,6 +187,47 @@ class Tables(CLI):
         self.assertEqual(header, list(tables.SIGNAL_COLUMNS))
         self.assertEqual(empty, [])
 
+    def test_conflict_keeps_estimated_and_observed_same_value_distinct(self):
+        rows = demo()
+        rows[0]["commission"] = {"state": "ESTIMATED", "value": {"mode": "percent", "amount": 30}}
+        write(self.work / "estimated.json", rows)
+        self.call("import", "estimated.json")
+        write(self.work / "observed.json", [dict(demo()[0], commission={"mode": "percent", "amount": 30})])
+        self.call("import", "observed.json")
+        self.call("export-plans", "--output", "plans.csv")
+        _, plans = self.read("plans.csv")
+        a = plans[0]
+        self.assertEqual(a["commission_state"], "CONFLICT")
+        self.assertEqual(set(a["commission"].split(" | ")), {"30%", "ESTIMATED: 30%"})
+        self.assertEqual(a["conflicts"], "commission")
+
+        write(self.work / "later.json", [dict(demo()[0], observed_at=T2, commission={"mode": "percent", "amount": 40})])
+        self.call("import", "later.json")
+        self.call("export-signals", "--field", "commission", "--status", "all", "--output", "conflict.csv")
+        _, signals = self.read("conflict.csv")
+        change = next(row for row in signals if row["event_type"] == "field_changed")
+        self.assertEqual(set(change["before"].split(" | ")), {"30%", "ESTIMATED: 30%"})
+        self.assertEqual(change["reason"], "commission_conflict")
+
+    def test_conflict_keeps_different_structures_with_same_display_text(self):
+        rows = demo()
+        write(self.work / "tags.json", [
+            dict(rows[0], tags=["a"]),
+            dict(rows[0], observed_at=T2, tags=["alpha; beta"]),
+            dict(rows[0], observed_at=T2, tags=["alpha", "beta"])])
+        self.call("import", "tags.json")
+        self.call("export-signals", "--field", "tags", "--status", "all", "--output", "tags.csv")
+        _, signals = self.read("tags.csv")
+        change = next(row for row in signals if row["event_type"] == "field_changed")
+        parts = change["after"].split(" | ")
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(set(parts), {'alpha; beta ["alpha; beta"]', 'alpha; beta ["alpha","beta"]'})
+        self.assertIn('["alpha; beta"]', change["scope_tags"])
+        self.assertIn('["alpha","beta"]', change["scope_tags"])
+        self.call("export-plans", "--output", "plans.csv")
+        _, plans = self.read("plans.csv")
+        self.assertEqual(len(plans[0]["tags"].split(" | ")), 2)
+
     def test_incomparable_and_scope_review_signal_rows(self):
         rows = demo()
         write(self.work / "t1.json", rows)
@@ -430,6 +471,30 @@ class Tables(CLI):
             self.call("--db", "base.json", command, *extra, "--output", "base.json", code=2)
             self.call(command, *extra, "--output", "radar.sqlite3", code=2)
         self.assertFalse((self.work / "full.csv").exists())
+
+    def test_saved_rule_export_respects_collection_scope(self):
+        spec = json.loads((ROOT / "examples" / "watch.json").read_text(encoding="utf-8"))
+        write(self.work / "spec.json", spec)
+        self.call("rule-save", "--name", "demo", "--revision", "1", "--input", "spec.json", "--output", "rule.json")
+        rows = demo()
+        write(self.work / "demo.json", [
+            rows[0],
+            dict(rows[0], observed_at=T2, commission={"mode": "percent", "amount": 30})])
+        self.call("import", "demo.json")
+        write(self.work / "other.json", [
+            dict(rows[0], source="other", source_id="X", source_url="https://example.org/X", observed_at=T1),
+            dict(rows[0], source="other", source_id="X", source_url="https://example.org/X", observed_at=T2,
+                 commission={"mode": "percent", "amount": 40})])
+        self.call("import", "other.json")
+        summary = self.call("export-signals", "--rule", "rule.json", "--output", "scoped.csv")
+        self.assertEqual(summary["written"], 1)
+        _, exported = self.read("scoped.csv")
+        self.assertEqual([row["plan_id"] for row in exported], ["demo:A"])
+        self.assertEqual((exported[0]["delta"], exported[0]["rule_source"]), ("10", "demo:1"))
+        self.call("export-signals", "--rule", "rule.json", "--status", "all", "--output", "all.csv")
+        _, all_rows = self.read("all.csv")
+        self.assertTrue(all(row["plan_id"].startswith("demo:") for row in all_rows))
+        self.assertNotIn("other:X", json.dumps(all_rows))
 
     def test_saved_rule_threshold_and_inline_conflicts(self):
         write(self.work / "spec.json", {"rules": {"fields": ["commission"], "direction": "up", "minimum": "10",

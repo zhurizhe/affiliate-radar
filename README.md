@@ -12,9 +12,9 @@ AffiliateRadar is an open-source research tool. You choose which programs to fol
 
 ## Project status
 
-中文规划文档 v0.3 · [开发计划与模型建议](docs/development-plan.md) · [需求规格](docs/requirements.md) · [产品文档](docs/product.md) · [测试计划](docs/test-plan.md) · [测试用例](docs/test-cases.md)
+中文规划文档 v0.3 · [当前开发交接](docs/handoff-schema-4.md) · [开发计划](docs/development-plan.md) · [需求规格](docs/requirements.md) · [产品文档](docs/product.md) · [测试计划](docs/test-plan.md) · [测试用例](docs/test-cases.md)
 
-**Local candidate 0.2.0rc1, unreleased.** See the [offline guide](docs/quickstart.md), [M1 candidate checks](docs/acceptance-0.1.0rc1.md), [M2 acceptance log](docs/progress-v03.md), [M1 acceptance log](docs/progress.md), [contract 1](docs/contract.md) and [contract 2](docs/contract-v2.md). The human comparison in step 21 remains unverified and does not block software acceptance. [Plan v0.2](docs/development-plan-v0.2.md) covers the M1 candidate. [Plan v0.3](docs/development-plan.md) covers the M2 candidate built through step 34; the step 35 independent review passed and local delivery stops there.
+**Local candidate 0.2.0rc1, unreleased.** See the [offline guide](docs/quickstart.md), [M1 candidate checks](docs/acceptance-0.1.0rc1.md), [M2 acceptance log](docs/progress-v03.md), [M1 acceptance log](docs/progress.md), [contract 1](docs/contract.md) and [contract 2](docs/contract-v2.md). The human comparison in step 21 remains unverified and does not block software acceptance. [Plan v0.2](docs/development-plan-v0.2.md) covers the M1 candidate. The step 35 review in [plan v0.3](docs/development-plan.md) covered the original M2 package. The [Schema 4 handoff](docs/handoff-schema-4.md) documents the design and failing acceptance tests. The current writer still uses schema 3. Rebuild and verify the package before release.
 
 | Phase | Scope |
 | --- | --- |
@@ -69,4 +69,4 @@ AffiliateRadar（联盟商机雷达）专注三项能力。
 2. **商业机会发现**　从全库分组、统计和条款证据出发，由用户自行发现和判断机会。
 3. **联盟商业信号监测**　保留历次观察，支持按用户设置的规则查询变化、重复检查和追溯证据。信号价值由用户判断。
 
-[本地候选软件 0.2.0rc1](docs/quickstart.md) 采用 MIT 许可，暂未发布。[开发计划 v0.3](docs/development-plan.md) 的 26–35 步已全部在本地交付，第 35 步独立复核通过。第 21 步真人对照仍未验证，不阻塞开发。
+[本地候选软件 0.2.0rc1](docs/quickstart.md) 采用 MIT 许可，暂未发布。[开发计划 v0.3](docs/development-plan.md) 第 35 步复核针对原候选包。后续源码修复和已知问题见[验收日志](docs/progress-v03.md)，接手请读[Schema 4 工作交接](docs/handoff-schema-4.md)。新版设计与测试已就绪，存储和迁移尚未实现。发布前需重建和验证候选包。第 21 步真人对照仍未验证，不阻塞开发。

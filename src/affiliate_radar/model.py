@@ -1,5 +1,6 @@
 """Validate an observation without storage, network access or implicit enrichment."""
 from datetime import date, datetime, timezone
+from decimal import Decimal
 import json
 import math
 import re
@@ -25,8 +26,61 @@ def require(condition, label):
         raise Invalid(label)
 
 
+def decimal_text(value):
+    """Exact JSON number text; reuse legacy float text whenever it round-trips.
+
+    Databases written before exact decimals stored json.dumps(float) text such as
+    ``1e-05`` or ``1.0``. Emitting the same text for values that float represents
+    without loss keeps re-imports byte-identical; values float cannot represent
+    exactly keep their full decimal digits.
+    """
+    require(value.is_finite(), "non-finite number")
+    try:
+        approximate = float(value)
+    except (OverflowError, ValueError):
+        approximate = None
+    if approximate is not None and math.isfinite(approximate):
+        legacy = json.dumps(approximate)
+        if Decimal(legacy) == value:
+            return legacy
+    sign, digits, exponent = value.as_tuple()
+    digits = list(digits)
+    while digits and digits[-1] == 0:
+        digits.pop()
+        exponent += 1
+    if not digits:
+        return "0"
+    return str(Decimal((sign, tuple(digits), exponent)))
+
+
+def encode(obj, item_sep=",", key_sep=":"):
+    """Deterministic JSON text; Decimal values stay exact JSON numbers."""
+    if obj is None:
+        return "null"
+    if obj is True:
+        return "true"
+    if obj is False:
+        return "false"
+    if isinstance(obj, str):
+        return json.dumps(obj, ensure_ascii=False)
+    if isinstance(obj, int):
+        return str(obj)
+    if isinstance(obj, Decimal):
+        return decimal_text(obj)
+    if isinstance(obj, float):
+        require(math.isfinite(obj), "non-finite number")
+        return json.dumps(obj, allow_nan=False)
+    if isinstance(obj, (list, tuple)):
+        return "[" + item_sep.join(encode(item, item_sep, key_sep) for item in obj) + "]"
+    if isinstance(obj, dict):
+        require(all(isinstance(key, str) for key in obj), "object key")
+        return "{" + item_sep.join(json.dumps(key, ensure_ascii=False) + key_sep + encode(value, item_sep, key_sep)
+                                   for key, value in sorted(obj.items())) + "}"
+    raise TypeError("unsupported canonical value")
+
+
 def canonical(obj):
-    return json.dumps(obj, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return encode(obj)
 
 
 def identifier(row):
@@ -61,9 +115,20 @@ def instant(value, field="observed_at"):
 
 
 def number(value, field):
-    require(type(value) in (int, float) and value >= 0 and
-            (type(value) is int or math.isfinite(value)), field)
-    return int(value) if int(value) == value else value
+    """Keep exact decimals; only integral values become Python ints."""
+    require(type(value) in (int, float, Decimal), field)
+    if type(value) is int:
+        require(value >= 0, field)
+        return value
+    if type(value) is float:
+        require(math.isfinite(value) and value >= 0, field)
+        value = Decimal(str(value))
+    else:
+        require(value.is_finite() and value >= 0, field)
+    if value == value.to_integral_value():
+        require(value.adjusted() <= 1000, field)
+        return int(value)
+    return value
 
 
 def currency(value, field):

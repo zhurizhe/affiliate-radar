@@ -1,5 +1,6 @@
 """Klibon public v1. Only fetch() requests network access."""
 from datetime import datetime, timezone
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
@@ -80,7 +81,7 @@ def major(minor, code):
     require(type(minor) is int and minor >= 0, "invalid minor units")
     # Only convert units whose scale is known. Never guess a currency's exponent.
     require(code in ("USD", "EUR", "GBP", "CAD", "AUD", "CHF", "JPY"), "unsupported currency")
-    return minor if code == "JPY" else minor / 100
+    return minor if code == "JPY" else Decimal(minor) / Decimal(100)
 
 
 def convert(p, lic, version, when, detail=False):
@@ -154,7 +155,7 @@ class CollectionFailure(Unavailable):
         super().__init__("Klibon collection failed")
 
 
-def collect(db, *, directory=False, slugs=(), page_size=100, scope_revision=1, client=None):
+def collect(db, *, directory=False, slugs=(), page_size=100, scope_revision=1, client=None, _capture=None):
     """One complete listing pass and selected details in one atomic commit.
 
     Reusable by a single-shot checker. The caller owns scheduling and report
@@ -252,7 +253,7 @@ def collect(db, *, directory=False, slugs=(), page_size=100, scope_revision=1, c
                                         detail=sorted(list_fields | {"commission", "recurring", "duration", "conditions",
                                                                     "payout", "approval", "refund", "restrictions"})))
         location = "validation or commit"
-        result = ingest(db, LIVE, "v1", lambda: iter(rows), metadata=meta)
+        result = ingest(db, LIVE, "v1", lambda: iter(rows), metadata=meta, _capture=_capture)
         report.update(result)
         report["requests"] = client.calls - start_calls
         return report

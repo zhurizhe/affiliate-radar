@@ -1,8 +1,10 @@
 """Readable flat tables: one row per plan and one row per evaluated signal event."""
+from contextlib import closing
+import sqlite3
 from . import export, reports, signals
 from .model import FIELDS, canonical, require
 from .query import by_id, fold, select
-from .store import history
+from .store import history, snapshot
 
 TOPIC_RULES = ("category", "tag")
 
@@ -46,20 +48,43 @@ def format_box(field, box):
     return str(value)
 
 
+def box_text(field, box):
+    state = box["state"]
+    if state == "ESTIMATED":
+        return "ESTIMATED: " + format_box(field, box)
+    if state in ("OBSERVED", "UNKNOWN", "NA"):
+        return format_box(field, box) if state == "OBSERVED" else state
+    return state
+
+
+def conflict_text(field, versions):
+    """Keep conflict versions distinct by state and original value, not display text."""
+    entries, seen = [], set()
+    for item in versions:
+        key = (item["state"], canonical(item.get("value")))
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append((item, box_text(field, item)))
+    counts = {}
+    for _, text in entries:
+        counts[text] = counts.get(text, 0) + 1
+    rendered = []
+    for item, text in entries:
+        if counts[text] > 1 and "value" in item:
+            rendered.append(f"{text} {canonical(item['value'])}")
+        else:
+            rendered.append(text)
+    return " | ".join(rendered)
+
+
 def point_text(field, box):
     state = box["state"]
     if state == "CONFLICT":
-        values = []
-        for item in box.get("versions", []):
-            text = format_box(field, item) if item["state"] in ("OBSERVED", "ESTIMATED") else item["state"]
-            if text not in values:
-                values.append(text)
-        return " | ".join(values)
+        return conflict_text(field, box.get("versions", []))
     if state in ("UNKNOWN", "NA"):
         return state
-    if state == "ESTIMATED":
-        return "ESTIMATED: " + format_box(field, box)
-    return format_box(field, box)
+    return box_text(field, box)
 
 
 def plan_state(plan, field):
@@ -69,13 +94,7 @@ def plan_state(plan, field):
 def plan_text(plan, field):
     state = plan_state(plan, field)
     if state == "CONFLICT":
-        values = []
-        for version in plan["versions"]:
-            box = version[field]
-            text = format_box(field, box) if box["state"] in ("OBSERVED", "ESTIMATED") else box["state"]
-            if text not in values:
-                values.append(text)
-        return " | ".join(values)
+        return conflict_text(field, [version[field] for version in plan["versions"]])
     if state in ("UNKNOWN", "NA"):
         return ""
     return format_box(field, plan["versions"][0][field])
@@ -332,10 +351,20 @@ def signal_row(record, rules, rule_source, merchants, collection):
 def export_signals(db, output, rules, *, status="match", rule_source="inline", collection=None):
     """Write one readable row per evaluated signal event, reusing the signals query."""
     require(status in ("all", *(name.lower() for name in signals.STATUSES)), "signal status")
-    result = signals.query(db, rules, status=status)
-    merchants = {plan["id"]: plan["versions"][0]["merchant"] for plan in history(db, latest=True)}
+    if db.exists():
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            try:
+                result = signals.query(db, rules, status=status, collection=collection, _db=conn)
+                merchants = {plan["id"]: plan["versions"][0]["merchant"] for plan in snapshot(conn)}
+            finally:
+                conn.rollback()
+    else:
+        result = signals.query(db, rules, status=status, collection=collection)
+        merchants = {}
     table = [signal_row(row, result["rules"], rule_source, merchants, collection) for row in result["rows"]]
     written = export.write_table(output, SIGNAL_COLUMNS, table)
     return {"written": written, "format": "csv", "table": "signals",
             "outcome": result["outcome"], "event_counts": result["event_counts"],
-            "plan_counts": result["plan_counts"]}
+            "plan_counts": result["plan_counts"],
+            "attribution_issues": result["coverage"].get("attribution_issues", [])}

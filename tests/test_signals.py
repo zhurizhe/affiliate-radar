@@ -136,6 +136,27 @@ class SignalRules(unittest.TestCase):
                 signals.normalize_rules(rules)
         self.assertFalse(self.db.exists())
 
+    def test_decimal_amounts_and_thresholds_are_exact(self):
+        from decimal import Decimal
+        from affiliate_radar import files
+
+        def record(time, amount):
+            return files.decode(
+                '{"source":"demo","source_id":"A","merchant":"Pine","source_url":"https://example.org/A",'
+                '"observed_at":"%s","event":"sale","commission":{"mode":"percent","amount":%s}}' % (time, amount))
+
+        self.save([record(oracle.T1, "29.999999999999999"), record(oracle.T2, "30")])
+        self.assertEqual(store.history(self.db)[0]["commission"]["value"]["amount"],
+                         Decimal("29.999999999999999"))
+        event = next(r["event"] for r in events.query(self.db)["rows"] if r["event"]["field"] == "commission")
+        self.assertEqual(event["delta"], "0.000000000000001")
+        self.assertEqual(event["direction"], "up")
+        exact = files.decode('{"fields":["commission"],"direction":"up","minimum":0.000000000000001,"unit":"percentage_point"}')
+        above = files.decode('{"fields":["commission"],"direction":"up","minimum":0.0000000000000011,"unit":"percentage_point"}')
+        self.assertEqual(signals.query(self.db, exact)["outcome"], "MATCH")
+        self.assertEqual(signals.query(self.db, above)["outcome"], "NO_MATCH")
+        self.assertEqual(signals.normalize_rules(above)["minimum"], "1.1E-15")
+
 
 class SignalCommands(CLI):
     def test_offline_three_files_thresholds_and_evidence(self):

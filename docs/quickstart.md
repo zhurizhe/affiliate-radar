@@ -84,7 +84,9 @@ radar --db watch.sqlite3 check --rule rule-watch-1.json --state watch-state.json
 radar --db watch.sqlite3 export-signals --rule rule-watch-1.json --status all --output rule-signals.csv
 ```
 
-首轮为 BASELINE，4 条首次观察只进入 baseline，new_events 为空。第二轮为 MATCH：new_events 共 3 条，其中 A 的 +10 命中，C 的首次观察和 E 的关闭不满足数值规则，缺席单列 demo:B。第三轮为 NO_MATCH：新增 1 条 A 下降 5 个百分点，命中 0。第四轮重放同一输入为 EMPTY_WINDOW，零新增。每轮的报告和状态分开保存；失败时退出 3 且不推进成功位置。examples/check-cron.sh 是供本机定时器调用的单次前台脚本，默认离线，脚本注释给出 crontab 示例；程序不会自行安装定时任务。
+首轮为 BASELINE，4 条首次观察只进入 baseline，new_events 为空。第二轮为 MATCH：new_events 共 3 条，其中 A 的 +10 命中，C 的首次观察和 E 的关闭不满足数值规则，缺席单列 demo:B。第三轮为 NO_MATCH：新增 1 条 A 下降 5 个百分点，命中 0。第四轮重放同一输入为 EMPTY_WINDOW，零新增。每轮的报告和状态分开保存；失败时退出 3 且不推进成功位置。若报告写入失败留下待发布文件，下次重试须使用原输出路径（或由 examples/check-cron.sh 自动沿用 pending 中记录的原路径恢复）。examples/check-cron.sh 是供本机定时器调用的单次前台脚本，默认离线，脚本注释给出 crontab 示例；程序不会自行安装定时任务。
+
+**如何对账。** `check-2.json` 保留第二轮当时的报告。`export-signals --rule` 用保存的条件重新查询本地有效历史，不读取 `watch-state.json`。即使第四轮零新增，CSV 仍可包含第二轮的命中。`--status all` 还会列出评估过的未命中项。若要限定具体项目，在规则的 `rules.ids` 中列出完整 ID，并核对采集范围是否包含这些项目。
 
 ## 6. 可选来源
 

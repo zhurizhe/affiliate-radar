@@ -1,5 +1,6 @@
 """Read an entire file before opening a database."""
 import csv
+from decimal import Decimal, InvalidOperation
 import json
 from .model import FIELDS, META, REQUIRED, Invalid, normalize, require
 from .monitoring import EXTENSIONS
@@ -16,7 +17,10 @@ def reject_constant(_):
 
 
 def decode(s):
-    return json.loads(s, object_pairs_hook=unique, parse_constant=reject_constant)
+    try:
+        return json.loads(s, object_pairs_hook=unique, parse_constant=reject_constant, parse_float=Decimal)
+    except InvalidOperation:
+        raise Invalid("invalid decimal number") from None
 
 
 def csv_rows(stream):

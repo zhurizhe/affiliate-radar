@@ -1,10 +1,10 @@
 """Browse selected plans by objective group metrics and drill into members and events."""
 from contextlib import closing
 from fractions import Fraction
-import json
 import sqlite3
 
 from . import events, reports
+from .files import decode
 from .model import FIELDS, STATES, canonical, require
 from .query import fold, select
 from .store import history, history_arguments
@@ -157,7 +157,7 @@ def coverage_context(path, sources):
             return result
         raw = []
         for payload, in db.execute("SELECT body FROM collection_batches ORDER BY batch_id"):
-            batch = json.loads(payload)
+            batch = decode(payload)
             if batch["source"] in sources:
                 raw.append(batch)
     raw.sort(key=lambda batch: (batch.get("completed_at") or "", batch["batch_id"]))

@@ -75,3 +75,21 @@ class Search(CLI):
             item, = select(rows, rules, "all")["rows"]
             self.assertEqual(item["status"], "exclude")
             self.assertEqual(len(item["reasons"]), 2)
+
+    def test_decimal_filter_thresholds_are_exact(self):
+        raw = ('[{"source":"demo","source_id":"A","merchant":"Pine","source_url":"https://example.org/A",'
+               '"observed_at":"2026-01-10T00:00:00Z","commission":{"mode":"percent","amount":29.999999999999999},'
+               '"payout":{"amount":29.999999999999999,"currency":"USD"}},'
+               '{"source":"demo","source_id":"B","merchant":"Pine","source_url":"https://example.org/B",'
+               '"observed_at":"2026-01-10T00:00:00Z","commission":{"mode":"fixed","amount":29.999999999999999,"currency":"USD"},'
+               '"payout":{"amount":50,"currency":"USD"}}]')
+        path = self.work / "decimal.json"
+        path.write_text(raw, encoding="utf-8")
+        self.call("import", path)
+        self.assertEqual(ids(self.call("search", "--percent-min", "30")), [])
+        self.assertEqual(ids(self.call("search", "--percent-min", "29.999999999999999")), ["A"])
+        self.assertEqual(ids(self.call("search", "--percent-min", "30.000000000000001")), [])
+        self.assertEqual(ids(self.call("search", "--fixed-min", "30", "USD")), [])
+        self.assertEqual(ids(self.call("search", "--fixed-min", "29.999999999999999", "USD")), ["B"])
+        self.assertEqual(ids(self.call("search", "--payout-max", "29.999999999999999", "USD")), ["A"])
+        self.assertEqual(ids(self.call("search", "--payout-max", "29.999999999999998", "USD")), [])

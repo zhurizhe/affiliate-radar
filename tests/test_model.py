@@ -26,6 +26,18 @@ class Validation(unittest.TestCase):
         self.assertEqual(a["approval"], box)
         self.assertEqual(a["commission"]["value"], terms)
 
+    def test_decimal_text_reuses_lossless_legacy_float_format(self):
+        from decimal import Decimal
+        from affiliate_radar.files import decode
+        from affiliate_radar.model import canonical
+        for value, expected in (("0.00001", "1e-05"), ("1.0", "1.0"), ("0.0", "0.0"), ("-0.0", "-0.0"),
+                                ("0.0001", "0.0001"), ("1e16", "1e+16"), ("30.000", "30.0"),
+                                ("29.999999999999999", "29.999999999999999"), ("1e400", "1E+400"),
+                                ("1e-400", "1E-400")):
+            with self.subTest(value=value):
+                self.assertEqual(canonical(Decimal(value)), expected)
+                self.assertEqual(decode(expected), Decimal(value))
+
     def test_reject(self):
         for name, rows in variants():
             if name.startswith("bad_"):

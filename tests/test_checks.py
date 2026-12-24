@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from tests.fixtures import demo, write
+from tests.legacy_layout import legacy_layout
 from tests.test_cli import CLI, ROOT
 
 T1 = "2026-01-10T00:00:00.000000Z"
@@ -120,6 +121,30 @@ class ScopeIsolation(CheckCase):
         self.assertEqual(third["new_events"], [])
         self.assertEqual(third["event_counts"]["total"], 0)
         self.assertEqual(third["outcome"], "EMPTY_WINDOW")
+
+    def test_tracked_plan_absent_from_manifest_still_reports_other_import_changes(self):
+        self.save_rule(file_spec())
+        write(self.work / "input-1.json", demo()[:2])
+        first = self.check("input-1.json", output="out-1.json")
+        self.assertEqual(first["outcome"], "BASELINE")
+        # Another import changes tracked demo:B while the next manifest omits it.
+        self.import_rows([changed(demo()[1], T2, commission={"mode": "percent", "amount": 30})], name="b-change.json")
+        write(self.work / "input-2.json", [demo()[0]])
+        second = self.check("input-2.json", output="out-2.json")
+        self.assertEqual(second["outcome"], "MATCH")
+        self.assertEqual(self.event_ids(second["new_events"]), [("demo:B", "field_changed", "commission")])
+        self.assertEqual(second["absence"], {"state": "OBSERVED", "ids": ["demo:B"]})
+        self.assertEqual(second["historical_revisions"], [])
+        third = self.check("input-2.json", output="out-3.json")
+        self.assertEqual(third["outcome"], "EMPTY_WINDOW")
+        self.assertEqual(third["new_events"], [])
+        # B returns to the manifest: the already reported change is not replayed.
+        write(self.work / "input-4.json",
+              [demo()[0], changed(demo()[1], T2, commission={"mode": "percent", "amount": 30})])
+        fourth = self.check("input-4.json", output="out-4.json")
+        self.assertEqual(fourth["outcome"], "EMPTY_WINDOW")
+        self.assertEqual(fourth["new_events"], [])
+        self.assertEqual(fourth["absence"], {"state": "OBSERVED", "ids": []})
 
 
 class Lifecycle(CheckCase):
@@ -402,6 +427,58 @@ class Baselines(CheckCase):
         self.assertEqual(missing["failure"], "check database does not exist")
         self.assertFalse((self.work / "missing.sqlite3").exists())
 
+    def test_empty_directory_check_baselines_declared_source_and_reports_first_member(self):
+        from unittest.mock import patch
+        from affiliate_radar import checks, klibon
+
+        class Fake:
+            def __init__(self, slugs):
+                self.slugs = slugs
+                self.calls = 0
+
+            def get(self, suffix):
+                self.calls += 1
+                return dict(offset=0, total=len(self.slugs),
+                            programs=[dict(slug=k, name=k, url="https://example.org/" + k, cookie_days=30)
+                                      for k in self.slugs],
+                            license=dict(id="CC-BY-4.0", attribution="Klibon https://klibon.com/programs",
+                                         url=klibon.BY))
+
+        rule = self.work / "directory.json"
+        checks.save_rule(rule, "directory", 1, dict(
+            collection=dict(kind="klibon", scope={"catalog": "klibon"}, directory=True),
+            rules={"event_types": ["first_observed"]}))
+        db, state = self.work / "directory.db", self.work / "dir-state.json"
+        with patch.dict(os.environ, RADAR_OFFLINE="0"), \
+                patch("socket.socket", side_effect=AssertionError("network disabled")):
+            first = checks.check(db, rule, state, self.work / "dir0.json", online=True, client=Fake(""))
+            entry = self.state("dir-state.json")["rules"]["directory:1"]
+            self.assertEqual(first["outcome"], "BASELINE")
+            self.assertEqual(entry["sources"], ["klibon"])
+            self.assertEqual(entry["members"], [])
+            second = checks.check(db, rule, state, self.work / "dir1.json", online=True, client=Fake("a"))
+            entry = self.state("dir-state.json")["rules"]["directory:1"]
+            self.assertEqual(second["outcome"], "MATCH")
+            self.assertIsNone(second["baseline_reason"])
+            self.assertEqual(second["baseline"], [])
+            self.assertEqual([(r["event"]["plan_id"], r["event"]["type"]) for r in second["new_events"]],
+                             [("klibon:a", "first_observed")])
+            self.assertEqual(second["event_counts"]["match"], 1)
+            self.assertEqual(entry["sources"], ["klibon"])
+
+    def test_null_batch_coverage_is_treated_as_unspecified(self):
+        self.save_rule(file_spec(complete=False))
+        write(self.work / "input-1.json", [demo()[0]])
+        batch = dict(batch_id="null-coverage", source="demo", scope={"catalog": "all"}, scope_revision=1,
+                     started_at=T1, completed_at=T1, outcome="SUCCESS",
+                     list_coverage=None, detail_coverage=None)
+        write(self.work / "batch.json", batch)
+        report = self.check("input-1.json", batch="batch.json", output="out-1.json")
+        self.assertEqual(report["outcome"], "BASELINE")
+        self.assertEqual(report["absence"], {"state": "UNKNOWN", "ids": []})
+        self.assertEqual(self.event_ids(report["baseline"]), [("demo:A", "first_observed", None)])
+        self.assertEqual(self.state()["rules"]["watch:1"]["members"], ["demo:A"])
+
 
 class FailuresAndConcurrency(CheckCase):
     def test_threshold_eleven_zero_hits_all_incomparable_and_failure_are_distinct(self):
@@ -540,6 +617,64 @@ class FailuresAndConcurrency(CheckCase):
         self.assertEqual(recovered["outcome"], "MATCH")
         self.assertEqual(len(recovered["new_events"]), 1)
 
+    def test_database_plan_added_during_check_is_reported_not_baselined(self):
+        from unittest.mock import patch
+        from affiliate_radar import checks, store
+        from affiliate_radar.model import normalize
+        self.save_rule({"rules": {}, "collection": {"kind": "database"}})
+        self.import_rows([demo()[0]], name="seed.json")
+        db, rule, state = self.work / "work.sqlite3", self.work / "rule-watch-1.json", self.work / "state.json"
+        first = checks.check(db, rule, state, self.work / "out-1.json")
+        self.assertEqual(first["outcome"], "BASELINE")
+        real_upgrade = checks.upgrade
+        injected = []
+
+        def upgrade_with_concurrent_import(path, backup):
+            if not injected:
+                injected.append(True)
+                store.save(path, [normalize(dict(demo()[1], observed_at=T2))])
+            return real_upgrade(path, backup)
+
+        with patch.object(checks, "upgrade", upgrade_with_concurrent_import):
+            second = checks.check(db, rule, state, self.work / "out-2.json")
+        self.assertEqual(second["outcome"], "MATCH")
+        self.assertEqual(self.event_ids(second["new_events"]), [("demo:B", "first_observed", None)])
+        self.assertEqual(second["baseline"], [])
+        third = checks.check(db, rule, state, self.work / "out-3.json")
+        self.assertEqual(third["outcome"], "EMPTY_WINDOW")
+        self.assertEqual(third["new_events"], [])
+        self.assertEqual(third["baseline"], [])
+
+    def test_file_plan_added_after_import_is_reported_when_it_enters_manifest(self):
+        from unittest.mock import patch
+        from affiliate_radar import checks, store
+        from affiliate_radar.model import normalize
+        self.save_rule(file_spec())
+        write(self.work / "input-1.json", [demo()[0]])
+        db, rule, state = self.work / "work.sqlite3", self.work / "rule-watch-1.json", self.work / "state.json"
+        first = checks.check(db, rule, state, self.work / "out-1.json", input_path=self.work / "input-1.json")
+        self.assertEqual(first["outcome"], "BASELINE")
+        real_save = checks.save
+        injected = []
+
+        def save_with_concurrent_import(path, rows, **kwargs):
+            result = real_save(path, rows, **kwargs)
+            if not injected:
+                injected.append(True)
+                real_save(path, [normalize(dict(demo()[1], observed_at=T2))])
+            return result
+
+        with patch.object(checks, "save", save_with_concurrent_import):
+            second = checks.check(db, rule, state, self.work / "out-2.json", input_path=self.work / "input-1.json")
+        self.assertEqual(second["outcome"], "EMPTY_WINDOW")
+        self.assertEqual(second["new_events"], [])
+        self.assertEqual(second["through_seq"], first["through_seq"])
+        write(self.work / "input-3.json", [demo()[0], dict(demo()[1], observed_at=T2)])
+        third = checks.check(db, rule, state, self.work / "out-3.json", input_path=self.work / "input-3.json")
+        self.assertEqual(third["outcome"], "MATCH")
+        self.assertEqual(self.event_ids(third["new_events"]), [("demo:B", "first_observed", None)])
+        self.assertEqual(third["baseline"], [])
+
 
 class RuleVersions(CheckCase):
     def test_rule_revisions_are_isolated_and_immutable(self):
@@ -633,6 +768,21 @@ class RuleVersions(CheckCase):
         self.assertIn("online requires Klibon rule", misuse)
 
 
+class InputErrors(CheckCase):
+    def test_extreme_decimal_is_reported_as_input_error(self):
+        write(self.work / "bad.json", [demo()[0]])
+        bad = self.work / "bad.json"
+        bad.write_text(bad.read_text(encoding="utf-8").replace(
+            '"amount": 20', '"amount": 1e999999999999999999999', 1), encoding="utf-8")
+        imported = self.call("--db", self.path("numeric.sqlite3"), "import", self.path("bad.json"), code=2)
+        self.assertIn("import:", imported)
+        self.assertFalse((self.work / "numeric.sqlite3").exists())
+        self.save_rule(file_spec())
+        failed = self.check("bad.json", output="out.json", db="numeric.sqlite3", code=3)
+        self.assertEqual(failed["outcome"], "FAILED")
+        self.assertFalse((self.work / "out.json").exists())
+
+
 class LegacyDatabase(CheckCase):
     def test_check_upgrades_legacy_database_with_backup_and_baselines(self):
         import sqlite3
@@ -656,11 +806,58 @@ class LegacyDatabase(CheckCase):
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT body FROM observations").fetchone()[0], body)
         with sqlite3.connect(db_path) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            with self.subTest(check="stored schema"):
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(conn.execute("SELECT body FROM observations").fetchone()[0], body)
         second = self.check(None, output="out-2.json", db="legacy.sqlite3")
         self.assertEqual(second["outcome"], "EMPTY_WINDOW")
         self.assertEqual(second["new_events"], [])
+
+    def test_already_v3_database_missing_revisions_is_healed_before_baseline(self):
+        import sqlite3
+        from affiliate_radar import store
+        from affiliate_radar.model import normalize
+        db_path = self.work / "oldv3.sqlite3"
+        records = list(map(normalize, demo()))
+        store.save(db_path, records)
+        # Simulate an older build that upgraded a legacy database but only replayed one plan.
+        with sqlite3.connect(db_path) as conn:
+            legacy_layout(conn)
+            conn.execute("DELETE FROM signal_revisions WHERE plan_id != ?", ("demo:A",))
+            conn.execute("UPDATE sqlite_sequence SET seq=1 WHERE name='signal_revisions'")
+        self.save_rule({"rules": {}, "collection": {"kind": "database"}})
+        first = self.check(None, output="out-1.json", db="oldv3.sqlite3")
+        self.assertEqual(first["outcome"], "BASELINE")
+        self.assertEqual(sorted({r["event"]["plan_id"] for r in first["baseline"]}),
+                         ["demo:A", "demo:B", "demo:C", "demo:D", "demo:E"])
+        self.assertEqual(len(list(self.work.glob("oldv3.sqlite3.check-backup-*"))), 1)
+        write(self.work / "all.json", demo())
+        self.call("--db", self.path("oldv3.sqlite3"), "import", self.path("all.json"))
+        second = self.check(None, output="out-2.json", db="oldv3.sqlite3")
+        self.assertEqual(second["outcome"], "EMPTY_WINDOW")
+        self.assertEqual(second["new_events"], [])
+        self.assertEqual(second["historical_revisions"], [])
+        self.assertEqual(len(list(self.work.glob("oldv3.sqlite3.check-backup-*"))), 1)
+
+    def test_import_auto_upgrade_backfills_all_plans_before_check(self):
+        from tests.test_history import legacy
+        from affiliate_radar.model import normalize
+        legacy(self.work / "legacy.sqlite3", list(map(normalize, demo())))
+        changed_row = dict(demo()[0], observed_at=T2, commission={"mode": "percent", "amount": 30})
+        write(self.work / "one.json", [changed_row])
+        self.call("--db", self.path("legacy.sqlite3"), "import", self.path("one.json"))
+        self.save_rule({"rules": {}, "collection": {"kind": "database"}})
+        first = self.check(None, output="out-1.json", db="legacy.sqlite3")
+        self.assertEqual(first["outcome"], "BASELINE")
+        self.assertEqual(sorted({r["event"]["plan_id"] for r in first["baseline"]}),
+                         ["demo:A", "demo:B", "demo:C", "demo:D", "demo:E"])
+        # Replaying every legacy row must not turn backfilled history into new hits.
+        write(self.work / "all.json", demo())
+        self.call("--db", self.path("legacy.sqlite3"), "import", self.path("all.json"))
+        second = self.check(None, output="out-2.json", db="legacy.sqlite3")
+        self.assertEqual(second["outcome"], "EMPTY_WINDOW")
+        self.assertEqual(second["new_events"], [])
+        self.assertEqual(second["historical_revisions"], [])
 
 
 class CronExample(CheckCase):
@@ -716,3 +913,48 @@ class CronExample(CheckCase):
         self.assertEqual((self.work / "state.json").read_bytes(), state_before)
         self.assertEqual(len(list((home / "reports").iterdir())), 2)
         self.assertEqual(sorted(p.name for p in home.iterdir()), ["logs", "reports"])
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory permissions")
+    def test_cron_script_recovers_pending_report_after_write_failure(self):
+        script = ROOT / "examples" / "check-cron.sh"
+        shim = self.work / "radar-shim"
+        shim.write_text(
+            "#!/bin/sh\n"
+            f'exec "{sys.executable}" -c "from affiliate_radar.cli import main; raise SystemExit(main())" "$@"\n',
+            encoding="utf-8")
+        shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        self.save_rule(file_spec(commission_up("10")))
+        write(self.work / "input-1.json", [demo()[0]])
+        home = self.work / "cron-home"
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), RADAR_CMD=str(shim),
+                   RADAR_PYTHON=sys.executable,
+                   RADAR_HOME=str(home), RADAR_DB=str(self.work / "work.sqlite3"),
+                   RADAR_RULE=self.path("rule-watch-1.json"), RADAR_STATE=self.path("state.json"),
+                   RADAR_INPUT=self.path("input-1.json"))
+        env.pop("RADAR_OFFLINE", None)
+        first = subprocess.run([str(script)], env=env, capture_output=True, text=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        write(self.work / "input-2.json", [changed(demo()[0], T2, commission={"mode": "percent", "amount": 30})])
+        env["RADAR_INPUT"] = self.path("input-2.json")
+        reports = home / "reports"
+        reports.chmod(0o555)
+        try:
+            failed = subprocess.run([str(script)], env=env, capture_output=True, text=True)
+        finally:
+            reports.chmod(0o755)
+        self.assertEqual(failed.returncode, 3)
+        pending_path = self.work / "state.json.pending"
+        self.assertTrue(pending_path.exists())
+        pending = json.loads(pending_path.read_text(encoding="utf-8"))
+        self.assertTrue(pending["output"].startswith(str(reports.resolve())))
+        state_before = (self.work / "state.json").read_bytes()
+        recovered = subprocess.run([str(script)], env=env, capture_output=True, text=True)
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertEqual(Path(recovered.stdout.strip()), Path(pending["output"]))
+        report = json.loads(Path(pending["output"]).read_text(encoding="utf-8"))
+        self.assertEqual(report["outcome"], "MATCH")
+        self.assertEqual(len(report["new_events"]), 1)
+        self.assertFalse(pending_path.exists())
+        self.assertEqual(len(list(reports.iterdir())), 2)
+        self.assertNotEqual((self.work / "state.json").read_bytes(), state_before)
+        self.assertEqual(self.state()["rules"]["watch:1"]["last_seq"], report["through_seq"])

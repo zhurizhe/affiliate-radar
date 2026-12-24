@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from tests import monitoring_cases as oracle
 from tests.test_cli import CLI
 from tests.test_history import legacy, status_row, version
 from tests.fixtures import write
+from tests.legacy_layout import legacy_layout
 
 
 class ObservedEvents(unittest.TestCase):
@@ -147,6 +149,223 @@ class ObservedEvents(unittest.TestCase):
         self.assertEqual(change["before"]["observed_at"], normalize(oracle.PERIODS[0])["observed_at"])
         self.assertNotIn("batch_id", json.dumps(change))
 
+    def test_later_list_evidence_keeps_plain_observation_coverage(self):
+        self.save([oracle.row(oracle.T1, 20), oracle.row(oracle.T2, commission=None), oracle.row(oracle.T3, 30)])
+        before = [e for e in self.effective() if e["field"] == "commission"]
+        self.assertEqual([(e["observed_at"], e["reason"], e["delta"]) for e in before], [
+            (normalize(oracle.row(oracle.T2))["observed_at"], "unknown", None),
+            (normalize(oracle.row(oracle.T3))["observed_at"], "unknown", None)])
+        batch = {"batch_id": "list-only", "source": "demo", "scope": {"catalog": "all"}, "scope_revision": 1,
+                 "started_at": oracle.T2, "completed_at": oracle.T2, "outcome": "SUCCESS",
+                 "list_coverage": {"ids": ["A"], "complete": True}, "field_coverage": {"list": ["tags", "category"]}}
+        self.save([dict(oracle.row(oracle.T2, commission=None), observation_kind="list")], batch=batch)
+        self.assertEqual([e for e in self.effective() if e["field"] == "commission"], before)
+        versions = store.timeline(self.db, ids=["demo:A"])["rows"][1]["versions"]
+        self.assertTrue(any("commission" in v["field_coverage"] and v["observation_kind"] == "UNKNOWN"
+                            for v in versions))
+        self.assertTrue(any(v["observation_kind"] == "list" and "commission" not in v["field_coverage"]
+                            for v in versions))
+
+    def test_plain_row_after_list_evidence_adds_full_coverage(self):
+        self.save([oracle.PERIODS[0]])
+        batch = {"batch_id": "list-only", "source": "demo", "scope": {"catalog": "all"}, "scope_revision": 1,
+                 "started_at": oracle.T2, "completed_at": oracle.T2, "outcome": "SUCCESS",
+                 "list_coverage": {"ids": ["A"], "complete": True}, "field_coverage": {"list": ["tags", "category"]}}
+        self.save([oracle.row(oracle.T2, commission=None, observation_kind="list")], batch=batch)
+        self.assertEqual(len(self.effective()), 1)
+        self.save([oracle.row(oracle.T2, commission=None)])
+        change = next(e for e in self.effective() if e["field"] == "commission")
+        self.assertEqual(change["observed_at"], normalize(oracle.row(oracle.T2))["observed_at"])
+        self.assertEqual(change["reason"], "unknown")
+        self.assertIsNone(change["delta"])
+
+    def test_batch_coverage_stays_with_the_batch_that_introduced_evidence(self):
+        detail = ["commission", "event", "product", "conditions", "recurring", "duration", "payout", "tags",
+                  "category", "merchant", "channel", "market", "website", "signup_url", "promotion",
+                  "cookie_days", "approval", "refund", "restrictions"]
+
+        def batch(batch_id, kind, fields):
+            return {"batch_id": batch_id, "source": "demo", "scope": {"catalog": "all"}, "scope_revision": 1,
+                    "started_at": oracle.T2, "completed_at": oracle.T2, "outcome": "SUCCESS",
+                    kind + "_coverage": {"ids": ["A"], "complete": True}, "field_coverage": {kind: fields}}
+
+        self.save([dict(oracle.row(oracle.T1, 20), observation_kind="detail")], batch=batch("d1", "detail", detail))
+        listing = dict(oracle.row(oracle.T2, 20), commission=None, observation_kind="list")
+        self.save([listing], batch=batch("a", "list", ["tags", "category"]))
+        self.save([dict(oracle.row(oracle.T3, 30), observation_kind="detail")], batch=batch("d2", "detail", detail))
+        before = [e for e in self.effective() if e["field"] == "commission"]
+        self.assertEqual([(e["delta"], e["reason"]) for e in before], [("10", "comparable")])
+
+        # Only 甲 covers category/tags: T2 commission is NOT_COVERED, so T1->T3 stays comparable.
+        versions = store.timeline(self.db, ids=["demo:A"])["rows"][1]["versions"]
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(versions[0]["field_coverage"], ["category", "tags"])
+        self.assertEqual([b["batch_id"] for b in versions[0]["batches"]], ["a"])
+
+        # 乙 explicitly covers commission with an empty value: T2 is covered-and-unknown,
+        # so both segments are incomparable. 甲's attribution is preserved, not rewritten.
+        self.save([listing], batch=batch("b", "list", ["tags", "category", "commission"]))
+        after = [e for e in self.effective() if e["field"] == "commission"]
+        self.assertEqual([(e["observed_at"], e["delta"], e["reason"]) for e in after], [
+            (normalize(oracle.row(oracle.T2))["observed_at"], None, "unknown"),
+            (normalize(oracle.row(oracle.T3))["observed_at"], None, "unknown")])
+        versions = store.timeline(self.db, ids=["demo:A"])["rows"][1]["versions"]
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(versions[0]["field_coverage"], ["category", "commission", "tags"])
+        self.assertEqual([b["batch_id"] for b in versions[0]["batches"]], ["a", "b"])
+        self.assertEqual({b["batch_id"]: b["field_coverage"]["list"] for b in versions[0]["batches"]},
+                         {"a": ["tags", "category"], "b": ["tags", "category", "commission"]})
+
+        # Distinct evidence introduced by 乙 keeps only 乙's own declared coverage.
+        self.save([dict(listing, program_status="ACTIVE", status_evidence={
+            "quote": "The Pine program is active.", "url": "https://example.org/status",
+            "observed_at": oracle.T2, "version": "synthetic-1"})],
+            batch=batch("b2", "list", ["tags", "category", "commission", "program_status"]))
+        versions = store.timeline(self.db, ids=["demo:A"])["rows"][1]["versions"]
+        self.assertEqual(sorted((v["observation_kind"], tuple(v["field_coverage"])) for v in versions),
+                         [("list", ("category", "commission", "program_status", "tags")),
+                          ("list", ("category", "commission", "tags"))])
+        self.assertEqual([v["program_status"] for v in versions if "program_status" in v["field_coverage"]],
+                         [{"state": "OBSERVED", "value": "ACTIVE"}])
+
+    def test_batch_coverage_without_commission_evidence_stays_comparable(self):
+        def batch(name):
+            return {"batch_id": name, "source": "demo", "scope": {"catalog": "all"}, "scope_revision": 1,
+                    "started_at": oracle.T2, "completed_at": oracle.T2, "outcome": "SUCCESS",
+                    "list_coverage": {"ids": ["A"], "complete": True},
+                    "field_coverage": {"list": ["tags", "category"]}}
+        ends = [oracle.row(oracle.T1, 20), oracle.row(oracle.T3, 30)]
+        listing = dict(oracle.row(oracle.T2, commission=None), observation_kind="list")
+        expected = [("10", "comparable")]
+
+        def summarize(db):
+            return [(e["delta"], e["reason"]) for e in
+                    (r["event"] for r in events.query(db)["rows"]) if e["field"] == "commission"]
+
+        for label, sequence in (("AB", ("A", "B")), ("BA", ("B", "A")), ("ABB", ("A", "B", "B")), ("BAA", ("B", "A", "A"))):
+            db = self.work / ("same-" + label + ".sqlite3")
+            store.save(db, list(map(normalize, ends)))
+            for name in sequence:
+                store.save(db, [normalize(listing)], batch=batch(name))
+            self.assertEqual(summarize(db), expected, label)
+            versions = store.timeline(db, ids=["demo:A"])["rows"][1]["versions"]
+            self.assertEqual(len(versions), 1)
+            self.assertEqual(versions[0]["field_coverage"], ["category", "tags"])
+            self.assertEqual([b["batch_id"] for b in versions[0]["batches"]], ["A", "B"])
+
+        # Legacy databases created before evidence ownership existed still agree.
+        for label, sequence in (("oldAB", ("A", "B")), ("oldBA", ("B", "A"))):
+            db = self.work / (label + ".sqlite3")
+            store.save(db, list(map(normalize, ends)))
+            for name in sequence:
+                store.save(db, [normalize(listing)], batch=batch(name))
+            with sqlite3.connect(db) as conn:
+                legacy_layout(conn)
+            self.assertEqual(summarize(db), expected, label)
+
+        # Old database with batch A, then new code imports B: legacy and new ownership mix.
+        db = self.work / "oldA-newB-same.sqlite3"
+        store.save(db, list(map(normalize, ends)))
+        store.save(db, [normalize(listing)], batch=batch("A"))
+        with sqlite3.connect(db) as conn:
+            legacy_layout(conn)
+        store.save(db, [normalize(listing)], batch=batch("B"))
+        self.assertEqual(summarize(db), expected, "oldA-newB")
+
+    def test_batch_coverage_explicit_unknown_commission_blocks_bridge(self):
+        def batch(name):
+            return {"batch_id": name, "source": "demo", "scope": {"catalog": "all"}, "scope_revision": 1,
+                    "started_at": oracle.T2, "completed_at": oracle.T2, "outcome": "SUCCESS",
+                    "list_coverage": {"ids": ["A"], "complete": True},
+                    "field_coverage": {"list": ["tags", "category"] + (["commission"] if name == "B" else [])}}
+        ends = [oracle.row(oracle.T1, 20), oracle.row(oracle.T3, 30)]
+        listing = dict(oracle.row(oracle.T2, commission=None), observation_kind="list")
+        expected = [(None, "unknown"), (None, "unknown")]
+
+        def summarize(db):
+            return [(e["delta"], e["reason"]) for e in
+                    (r["event"] for r in events.query(db)["rows"]) if e["field"] == "commission"]
+
+        for label, sequence in (("AB", ("A", "B")), ("BA", ("B", "A")), ("ABB", ("A", "B", "B")), ("BAA", ("B", "A", "A"))):
+            db = self.work / ("unknown-" + label + ".sqlite3")
+            store.save(db, list(map(normalize, ends)))
+            for name in sequence:
+                store.save(db, [normalize(listing)], batch=batch(name))
+            self.assertEqual(summarize(db), expected, label)
+            versions = store.timeline(db, ids=["demo:A"])["rows"][1]["versions"]
+            self.assertEqual(len(versions), 1)
+            self.assertEqual(versions[0]["field_coverage"], ["category", "commission", "tags"])
+            self.assertEqual([b["batch_id"] for b in versions[0]["batches"]], ["A", "B"])
+            self.assertEqual({b["batch_id"]: b["field_coverage"]["list"] for b in versions[0]["batches"]},
+                             {"A": ["tags", "category"], "B": ["tags", "category", "commission"]})
+
+        # Legacy no-ownership layouts: both batches are linked to the same body, 乙 covers commission.
+        for label, sequence in (("oldAB", ("A", "B")), ("oldBA", ("B", "A"))):
+            db = self.work / ("old-" + label + ".sqlite3")
+            store.save(db, list(map(normalize, ends)))
+            for name in sequence:
+                store.save(db, [normalize(listing)], batch=batch(name))
+            with sqlite3.connect(db) as conn:
+                legacy_layout(conn)
+            self.assertEqual(summarize(db), expected, label)
+
+        # Old database with batch A, then new code imports B.
+        db = self.work / "oldA-newB-unknown.sqlite3"
+        store.save(db, list(map(normalize, ends)))
+        store.save(db, [normalize(listing)], batch=batch("A"))
+        with sqlite3.connect(db) as conn:
+            legacy_layout(conn)
+        store.save(db, [normalize(listing)], batch=batch("B"))
+        self.assertEqual(summarize(db), expected, "oldA-newB")
+
+        # Old database with both batches and stale intersection revisions (+10) reads and upgrades consistently.
+        from affiliate_radar.model import canonical
+        from affiliate_radar.monitoring import EXTENSIONS, batch_metadata
+        db = self.work / "old-stale-unknown.sqlite3"
+        store.save(db, list(map(normalize, ends)))
+        store.save(db, [normalize(listing)], batch=batch("A"))
+        record = normalize(listing)
+        body = canonical({k: v for k, v in record.items() if k not in EXTENSIONS})
+        with sqlite3.connect(db) as conn:
+            legacy_layout(conn)
+            conn.execute("INSERT INTO collection_batches VALUES (?,?)",
+                         ("B", canonical(batch_metadata(batch("B")))))
+            conn.execute("INSERT INTO batch_observations VALUES (?,?,?,?)",
+                         ("B", "demo:A", record["observed_at"], body))
+        self.assertEqual(summarize(db), expected, "old-stale-read")
+        backup = self.work / "old-stale-unknown.backup.sqlite3"
+        self.assertTrue(store.upgrade(db, backup)["upgraded"])
+        self.assertEqual(summarize(db), expected, "old-stale-upgraded")
+
+    def test_revision_query_reads_consistent_snapshot(self):
+        self.save([oracle.row(oracle.T1, 20), oracle.row(oracle.T2, 30)])
+        real_connect = sqlite3.connect
+        state = {"in_transaction": [], "injected": False}
+
+        class Proxy:
+            def __init__(self, connection):
+                self._connection = connection
+
+            def execute(self, sql, params=()):
+                if "FROM signal_revisions" in sql:
+                    state["in_transaction"].append(self._connection.in_transaction)
+                    if (sql.lstrip().startswith("SELECT seq") and not state["injected"]
+                            and not self._connection.in_transaction):
+                        state["injected"] = True
+                        self.save([oracle.row(oracle.T3, 40)])
+                return self._connection.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self._connection, name)
+
+        with patch.object(events, "sqlite3", types.SimpleNamespace(
+                connect=lambda *args, **kwargs: Proxy(real_connect(*args, **kwargs)), Error=sqlite3.Error)):
+            result = events.query(self.db, revisions=True)
+        self.assertEqual(state["in_transaction"], [True, True])
+        self.assertFalse(state["injected"])
+        self.assertTrue(all(row["seq"] <= result["last_seq"] for row in result["rows"]))
+        self.assertEqual(result["last_seq"], max(row["seq"] for row in result["rows"]))
+
     def test_metadata_only_is_not_a_business_change(self):
         self.save([oracle.PERIODS[0]])
         self.save([oracle.row(oracle.T2, updated_at=oracle.T2, verified_at=oracle.T2, verified=True,
@@ -181,10 +400,10 @@ class ObservedEvents(unittest.TestCase):
         self.assertEqual(self.effective(), old_effective)
         # Re-create the previous release's schema-2 shape in this isolated database.
         with sqlite3.connect(self.db) as db:
-            db.execute("DROP TABLE signal_revisions")
-            db.execute("PRAGMA user_version=2")
+            legacy_layout(db, version=2)
         self.save([oracle.PERIODS[2]])
-        self.assertEqual(version(self.db), 3)
+        with self.subTest(check="stored schema"):
+            self.assertEqual(version(self.db), 4)
         self.assertEqual(version(self.db.with_name(self.db.name + ".v2.backup")), 2)
         self.assertEqual(self.effective(), old_effective)
 
