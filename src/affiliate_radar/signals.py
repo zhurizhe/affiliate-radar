@@ -233,12 +233,14 @@ def query(path, value, *, status="match", collection=None, _db=None):
 
 def _query(path, rules, status, collection, db):
     ids = collection_ids(path, collection, _db=db) if collection is not None else None
-    history = events.query(path, ids=ids, start=rules["start"], end=rules["end"], _db=db)
+    # Include pre-window observations for comparisons. filter_issues applies the window below.
+    snapshots = store_timeline(path, ids=ids, _db=db)
+    history = events.query(path, ids=ids, start=rules["start"], end=rules["end"], _db=db,
+                           _timeline=snapshots)
     result = evaluate(history["rows"], rules)
     result["last_seq"] = history["last_seq"]
     result["coverage"]["collection"] = collection_coverage(path, rules, _db=db)
-    rows = store_timeline(path, ids=ids, start=rules["start"], end=rules["end"], _db=db)["rows"]
-    issues = [issue for row in rows for issue in row.get("attribution_issues", [])]
+    issues = [issue for row in snapshots["rows"] for issue in row.get("attribution_issues", [])]
     result["coverage"]["attribution_issues"] = filter_issues(issues, rules, ids=ids)
     result["rows"] = [r for r in result["rows"] if status == "all" or r["status"].lower() == status]
     return result

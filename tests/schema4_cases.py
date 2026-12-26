@@ -48,6 +48,18 @@ def merchant(include):
             ([dict(CLOSED, observation_kind="list")], batch("B", list=fields))]
 
 
+def spanning_batch(extra_detail=False):
+    """X has details at T3. At T2 only the second history has an X detail."""
+    detail = dict(RATE, observation_kind="detail")
+    rows = [dict(record, observation_kind="list") for record in (EMPTY, RATE)]
+    rows.append(dict(LATER, observation_kind="detail"))
+    if extra_detail:
+        rows.append(detail)
+    meta = batch("X", list=["category"], detail=["commission", "event", "recurring"])
+    return [([FIRST], None), ([detail], batch("Y", detail=["category"])),
+            (rows, dict(meta, completed_at=T3))]
+
+
 def inputs():
     """Each key identifies a separate database made by the frozen schema-3 writer."""
     return {
@@ -56,4 +68,6 @@ def inputs():
         "shared": [([FIRST], None), *shared()],
         "twins-a": [([FIRST], None), *twins()],
         "twins-b": [([FIRST], None), *twins(True)],
+        "span-a": spanning_batch(False),
+        "span-b": spanning_batch(True),
     }

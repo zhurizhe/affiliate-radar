@@ -1,5 +1,6 @@
 """Deterministic observed changes and append-only revisions, never market predictions."""
 from contextlib import closing, nullcontext
+from itertools import groupby
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 import hashlib
@@ -175,8 +176,9 @@ def revise(db, ids, prior_latest=None, trigger_times=None):
     """Append only changed conclusions, in the caller's write transaction."""
     from .store import timeline
     recorded_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-    for key in ids:
-        snapshots = timeline(None, ids=[key], _db=db)["rows"]
+    rows = timeline(None, ids=ids, _db=db)["rows"]
+    for key, group in groupby(rows, key=lambda row: row["id"]):
+        snapshots = list(group)
         desired = {event["event_id"]: event for event in derive(snapshots)}
         old = {}
         for eid, revision, content, status in db.execute(
@@ -210,7 +212,7 @@ def revise(db, ids, prior_latest=None, trigger_times=None):
                 content, recorded_at, kind, status, int(historical)))
 
 
-def query(path, *, ids=None, start=None, end=None, revisions=False, since_seq=None, _db=None):
+def query(path, *, ids=None, start=None, end=None, revisions=False, since_seq=None, _db=None, _timeline=None):
     """Read effective events or immutable revisions; never upgrade a database."""
     from .store import history_arguments, timeline
     ids, start, end = history_arguments(ids, start, end)
@@ -247,10 +249,10 @@ def query(path, *, ids=None, start=None, end=None, revisions=False, since_seq=No
                 # Effective content is recomputed from the same field facts used by monitoring.
                 # A stored revision may be reused only when its content is identical; otherwise
                 # the row is derived and carries no persistent cursor or revision metadata.
-                plans = ids if ids is not None else [key for key, in db.execute("SELECT id FROM plans ORDER BY id")]
+                snapshots = _timeline if _timeline is not None else timeline(None, ids=ids, _db=db)
                 rows = []
-                for key in plans:
-                    for event in derive(timeline(None, ids=[key], _db=db)["rows"]):
+                for _, group in groupby(snapshots["rows"], key=lambda row: row["id"]):
+                    for event in derive(list(group)):
                         stored = latest.get(event["event_id"])
                         if (stored is not None and stored["status"] == "active"
                                 and canonical(stored["event"]) == canonical(event)):

@@ -49,7 +49,7 @@ def capture(work):
 def verify():
     with TemporaryDirectory() as directory:
         for name, actual in capture(Path(directory)):
-            prefix = "twins" if name.startswith("twins-") else name
+            prefix = name.split("-", 1)[0]
             with closing(sqlite3.connect(":memory:")) as frozen:
                 frozen.executescript((DATA / f"schema4-{prefix}-v3.sql").read_text(encoding="utf-8"))
                 expected = logical_rows(frozen)

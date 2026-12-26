@@ -1,6 +1,5 @@
 """One writer transaction for an entire validated batch (Schema 4)."""
 from contextlib import closing, nullcontext
-from itertools import product
 import os
 import sqlite3
 from uuid import uuid4
@@ -13,7 +12,7 @@ from .monitoring import EXTENSIONS, batch_metadata
 
 SCHEMA_VERSION = 4
 # Marker for the per-field evidence attribution rule.
-RULE_VERSION = "4"
+RULE_VERSION = "5"
 STATUS_FIELDS = ("program_status",)
 
 
@@ -158,20 +157,40 @@ def validate_v4_structure(db):
             "missing schema 4 index")
 
 
-def missing_revisions(db):
-    """Plans with stored observations but no revision log yet."""
-    if "signal_revisions" not in table_names(db):
-        return {key for key, in db.execute("SELECT DISTINCT id FROM observations")}
-    return {key for key, in db.execute("""SELECT p.id FROM plans p
-        WHERE EXISTS (SELECT 1 FROM observations o WHERE o.id=p.id)
-          AND NOT EXISTS (SELECT 1 FROM signal_revisions r WHERE r.plan_id=p.id)""")}
+def _count(db, table):
+    return str(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 
 
-def revise_missing(db, missing):
-    from .events import revise
-    prior = {key: db.execute("SELECT max(observed_at) FROM observations WHERE id=?", (key,)).fetchone()[0]
-             for key in missing}
-    revise(db, sorted(missing), prior, {key: set() for key in missing})
+def validate_ownership(db):
+    """Never derive a retraction from a lost occurrence. Reviews can stand alone."""
+    for table in ("observation_occurrences", "attribution_reviews"):
+        expected = meta_value(db, table + "_count")
+        if expected is not None:
+            require(expected == _count(db, table), "incomplete observation ownership")
+    if meta_value(db, "observation_occurrences_count") is not None:
+        return
+    # Earlier schema-4 writers did not store counts. Check the links themselves.
+    for table in ("observations", "batch_observations"):
+        keys = "id,observed_at,body" if table == "observations" else "batch_id,id,observed_at,body"
+        missing = db.execute(f"""SELECT {keys} FROM {table}
+            EXCEPT SELECT {keys} FROM observation_occurrences
+            EXCEPT SELECT {keys} FROM attribution_reviews LIMIT 1""").fetchone()
+        require(not missing, "incomplete observation ownership")
+
+
+def needs_rebuild(db, version):
+    if version != SCHEMA_VERSION:
+        return True
+    validate_v4_structure(db)
+    validate_ownership(db)
+    # A plan may still have its first_observed row after losing another event.
+    return (meta_value(db, "revision_rule") != RULE_VERSION
+            or meta_value(db, "revision_count") != _count(db, "signal_revisions"))
+
+
+def _record_ownership(db):
+    for table in ("observation_occurrences", "attribution_reviews"):
+        set_meta(db, table + "_count", _count(db, table))
 
 
 def backup_locked(path, backup):
@@ -188,16 +207,25 @@ def backup_locked(path, backup):
 # Legacy Schema 0/2/3 reading and evidence attribution recovery
 
 
-def _load_base(db):
+def _plan_filter(ids):
+    if ids is None:
+        return "", ()
+    return " WHERE id IN (" + ",".join("?" for _ in ids) + ")", tuple(ids)
+
+
+def _load_base(db, ids=None):
+    where, params = _plan_filter(ids)
     obs, evidence = {}, {}
     tables = table_names(db)
     if "observations" not in tables:
         return obs, evidence, set()
-    for key, time, body in db.execute("SELECT id,observed_at,body FROM observations ORDER BY id,observed_at,body"):
+    for key, time, body in db.execute("SELECT id,observed_at,body FROM observations" + where +
+                                      " ORDER BY id,observed_at,body", params):
         obs.setdefault((key, time), {})[body] = decode(body)
     if "observation_evidence" in tables:
         for key, time, body, ev in db.execute(
-                "SELECT id,observed_at,body,evidence FROM observation_evidence ORDER BY id,observed_at,body,evidence"):
+                "SELECT id,observed_at,body,evidence FROM observation_evidence" + where +
+                " ORDER BY id,observed_at,body,evidence", params):
             if (key, time) in obs and body in obs[(key, time)]:
                 evidence.setdefault((key, time, body), []).append((ev, decode(ev)))
     virtual = set()
@@ -209,21 +237,27 @@ def _load_base(db):
     return obs, evidence, virtual
 
 
-def _load_relations(db):
+def _load_relations(db, ids=None, *, legacy=True):
+    where, params = _plan_filter(ids)
     batches, links, stored = {}, {}, {}
     tables = table_names(db)
     if "collection_batches" in tables:
-        for batch_id, body in db.execute("SELECT batch_id, body FROM collection_batches ORDER BY batch_id"):
+        by_batch = " WHERE batch_id IN (SELECT batch_id FROM batch_observations" + where + ")" if where else ""
+        for batch_id, body in db.execute("SELECT batch_id, body FROM collection_batches" + by_batch +
+                                         " ORDER BY batch_id", params):
             batches[batch_id] = decode(body)
+    if not legacy:
+        return batches, links, stored
     if "batch_observations" in tables and columns(db, "batch_observations")[:4] == ["batch_id", "id", "observed_at", "body"]:
         for batch_id, key, time, body in db.execute(
-                "SELECT batch_id,id,observed_at,body FROM batch_observations ORDER BY batch_id,id,observed_at,body"):
+                "SELECT batch_id,id,observed_at,body FROM batch_observations" + where +
+                " ORDER BY batch_id,id,observed_at,body", params):
             links.setdefault((key, time), {}).setdefault(body, set()).add(batch_id)
     if "evidence_batches" in tables:
         cols = columns(db, "evidence_batches")
         if {"batch_id", "id", "observed_at", "body", "evidence"} <= set(cols):
             for batch_id, key, time, body, ev in db.execute(
-                    "SELECT batch_id,id,observed_at,body,evidence FROM evidence_batches"):
+                    "SELECT batch_id,id,observed_at,body,evidence FROM evidence_batches" + where, params):
                 if batch_id in batches and ev is not None:
                     stored.setdefault((key, time), {}).setdefault(body, {}).setdefault(ev, set()).add(batch_id)
     return batches, links, stored
@@ -362,31 +396,16 @@ def _resolve_legacy(obs, evidence, virtual, batches, links, stored, frozen_revie
                         cand = mapping[ev]
                         group_occ.append(occurrence(key, time, body, ev, batch_id, cand["kind"], cand["coverage"]))
                 continue
-            if any(not cands[body] for body in linked):
-                for body in linked:
-                    values = sorted({cand["ev"] for cand in cands[body]})
-                    review(key, time, body, batch_id, values,
-                           "ambiguous_legacy_attribution" if values else "no_matching_evidence")
-                continue
-            combos = [tuple(zip(linked, pick)) for pick in product(*[cands[body] for body in linked])]
-            fc = batch.get("field_coverage") or {}
-            declared = set(fc) if fc else {"full"}
-            valid = [combo for combo in combos if declared <= {cand["kind"] for _, cand in combo}]
-            options = valid or combos
-            unique = {}
-            for combo in options:
-                identity_key = tuple((body, cand["ev"], cand["kind"]) for body, cand in combo)
-                unique[identity_key] = combo
-            if len(unique) == 1:
-                combo = next(iter(unique.values()))
-                for body, cand in combo:
+            # A batch can span several times and submit several kinds on one
+            # body. The scope does not require every kind at each instant.
+            for body, options in cands.items():
+                if len(options) == 1:
+                    cand = options[0]
                     group_occ.append(occurrence(key, time, body, cand["ev"], batch_id,
                                                 cand["kind"], cand["coverage"]))
-            else:
-                for body in linked:
-                    values = sorted({cand["ev"] for cand in cands[body]})
-                    review(key, time, body, batch_id, values,
-                           "ambiguous_legacy_attribution" if values else "no_matching_evidence")
+                else:
+                    review(key, time, body, batch_id, [cand["ev"] for cand in options],
+                           "ambiguous_legacy_attribution" if options else "no_matching_evidence")
         existing = {(item["body"], item["evidence"]) for item in group_occ}
         for body in sorted(bodies):
             for ev, extra in evidence.get((key, time, body), []):
@@ -411,6 +430,10 @@ def resolve_legacy_and_persist(db):
     for key, time, body in sorted(virtual):
         db.execute("INSERT OR IGNORE INTO observation_evidence VALUES (?,?,?,?)",
                    (key, time, body, "{}"))
+    _persist_relations(db, occurrences, reviews)
+
+
+def _persist_relations(db, occurrences, reviews):
     db.execute("DELETE FROM observation_occurrences")
     db.execute("DELETE FROM attribution_reviews")
     for item in sorted(occurrences, key=lambda x: (x["id"], x["observed_at"], x["body"], x["evidence"],
@@ -429,6 +452,54 @@ def resolve_legacy_and_persist(db):
 
 # ---------------------------------------------------------------------------
 # Reading timelines: confirmed occurrences and unresolved attribution
+
+
+def _read_v4(db, ids=None):
+    where, params = _plan_filter(ids)
+    occurrences = []
+    for key, time, body, ev, batch_id, kind, coverage, origin in db.execute(
+            "SELECT id,observed_at,body,evidence,batch_id,kind,field_coverage,origin "
+            "FROM observation_occurrences" + where, params):
+        occurrences.append({"id": key, "observed_at": time, "body": body, "evidence": ev,
+                            "batch_id": batch_id, "kind": kind,
+                            "field_coverage": decode(coverage), "origin": origin})
+    reviews = []
+    for batch_id, key, time, body, candidates, reason in db.execute(
+            "SELECT batch_id,id,observed_at,body,candidates,reason FROM attribution_reviews" + where, params):
+        reviews.append({"batch_id": batch_id, "id": key, "observed_at": time, "body": body,
+                        "candidates": decode(candidates), "reason": reason})
+    return occurrences, reviews
+
+
+def _review_previous_rule(occurrences, reviews, evidence):
+    """Undo forced cross-kind guesses from rule 4. Never expand an existing review."""
+    def group(item):
+        return item["id"], item["observed_at"], item["batch_id"]
+
+    frozen = {(*group(r), r["body"]): r["candidates"] for r in reviews}
+    kinds = {}
+    for item in occurrences:
+        if item["origin"] == "recovered":
+            kinds.setdefault(group(item), set()).add(item["kind"])
+    kept = []
+    for item in occurrences:
+        key, time, batch = group(item)
+        body = item["body"]
+        link = key, time, batch, body
+        if (item["origin"] == "recovered" and link not in frozen
+                and kinds[group(item)] == {"list", "detail"}):
+            options = [(ev, extra.get("observation_kind")) for ev, extra in evidence[key, time, body]
+                       if extra.get("observation_kind") in ("list", "detail")]
+            if len({kind for _, kind in options}) == 2:
+                frozen[link] = sorted(ev for ev, _ in options)
+                reviews.append(dict(id=key, observed_at=time, body=body, batch_id=batch,
+                                    candidates=frozen[link],
+                                    reason="ambiguous_legacy_attribution"))
+                continue
+        kept.append(item)
+    # Apply the same limit as a new replay, after restoring any missing reviews.
+    return [o for o in kept if o["origin"] != "replayed" or
+            o["evidence"] in frozen.get((*group(o), o["body"]), ())], reviews
 
 
 def _batch_coverage(batch, kind, extra):
@@ -490,107 +561,38 @@ def _build_rows(obs, evidence, batches, occurrences, reviews):
                 version_map[(body, ev_text)] = version
         versions.sort(key=lambda value: canonical(value))
 
-        # Build feasible attribution analysis from frozen reviews per batch.
-        analyses = {}
-        reviews_by_batch = {}
-        for item in group_reviews:
-            reviews_by_batch.setdefault(item["batch_id"], []).append(item)
-        for batch_id in sorted(reviews_by_batch):
-            batch = batches.get(batch_id)
-            if batch is None:
-                continue
-            choices = {}
-            ok = True
-            for item in reviews_by_batch[batch_id]:
-                body = item["body"]
-                ev_lookup = {ev: extra for ev, extra in evidence.get((key, time, body), [])}
-                options = []
-                for ev_text in sorted(set(item["candidates"])):
-                    if ev_text not in ev_lookup:
-                        continue
-                    extra = ev_lookup[ev_text]
-                    kind = extra.get("observation_kind") if extra.get("observation_kind") in ("list", "detail") else "full"
-                    options.append((ev_text, kind, _batch_coverage(batch, kind, extra)))
-                if not options:
-                    ok = False
-                choices[body] = options
-            if not ok or not choices:
-                continue
-            bodies_sorted = sorted(choices)
-            combos = []
-            for pick in product(*[choices[body] for body in bodies_sorted]):
-                combos.append(tuple((body, ev, kind, coverage)
-                                    for body, (ev, kind, coverage) in zip(bodies_sorted, pick)))
-            fc = batch.get("field_coverage") or {}
-            declared = set(fc) if fc else {"full"}
-            valid = [combo for combo in combos if declared <= {entry[2] for entry in combo}]
-            assignments = valid or combos
-            seen_assignments = {}
-            for combo in assignments:
-                ids_key = tuple((entry[0], entry[1], entry[2]) for entry in combo)
-                seen_assignments[ids_key] = combo
-            assignments = list(seen_assignments.values())
-            if not assignments:
-                continue
-            fact_fields, pending_fields = {}, set()
-            for field in (*FIELDS, *STATUS_FIELDS):
-                assignment_results = []
-                for assignment in assignments:
-                    boxes = []
-                    for body, ev, kind, coverage in assignment:
-                        if field in coverage:
-                            version = version_map.get((body, ev))
-                            if version is not None:
-                                boxes.append(_version_box(version, field))
-                    assignment_results.append(boxes)
-                if not any(assignment_results):
-                    continue
-                covered = all(assignment_results)
-                all_boxes = [box for boxes in assignment_results for box in boxes]
-                if covered and all_boxes and len({(box["state"], canonical(box.get("value")))
-                                                 for box in all_boxes}) == 1:
-                    wanted = all_boxes[0]
-                    ref_versions, seen_refs = [], set()
-                    for assignment in assignments:
-                        for body, ev, kind, coverage in assignment:
-                            if field not in coverage:
-                                continue
-                            version = version_map.get((body, ev))
-                            if version is None:
-                                continue
-                            box = _version_box(version, field)
-                            if (box["state"], canonical(box.get("value"))) != (wanted["state"], canonical(wanted.get("value"))):
-                                continue
-                            marker = (body, ev)
-                            if marker not in seen_refs:
-                                seen_refs.add(marker)
-                                ref_versions.append(version)
-                    fact_fields[field] = {"field": field, "value": wanted, "versions": ref_versions}
-                else:
-                    pending_fields.add(field)
-            analyses[batch_id] = (fact_fields, pending_fields)
-
+        # Each review proves at least one submission of this body. A field
+        # common to all its candidates is evidence, even alongside a direct
+        # occurrence. Possible values alone never override such a fact.
         certain, pending_issue_fields = [], {}
-        for field in (*FIELDS, *STATUS_FIELDS):
-            confirmed_boxes = [_version_box(v, field) for v in versions if field in v["field_coverage"]]
-            if confirmed_boxes:
-                continue
-            facts = []
-            pending_batches = set()
-            for batch_id, (fact_fields, pending_fields) in analyses.items():
-                if field in fact_fields:
-                    facts.append(fact_fields[field])
-                if field in pending_fields:
-                    pending_batches.add(batch_id)
-            if pending_batches:
-                pending_issue_fields[field] = pending_batches
-                continue
-            certain.extend(facts)
+        for review in group_reviews:
+            body, batch_id = review["body"], review["batch_id"]
+            require(batch_id in batches, "missing review batch")
+            batch = batches[batch_id]
+            options = []
+            for ev in review["candidates"]:
+                require((body, ev) in version_map, "missing review evidence")
+                version = version_map[(body, ev)]
+                extra = decode(ev)
+                kind = extra.get("observation_kind", "full")
+                options.append((version, _batch_coverage(batch, kind, extra)))
+            for field in (*FIELDS, *STATUS_FIELDS):
+                refs = [v for v, coverage in options if field in coverage]
+                if not refs:
+                    continue
+                boxes = [_version_box(v, field) for v in refs]
+                if len(refs) == len(options) and len({
+                        (box["state"], canonical(box.get("value"))) for box in boxes}) == 1:
+                    certain.append({"field": field, "value": boxes[0], "versions": refs})
+                else:
+                    pending_issue_fields.setdefault(field, set()).add(batch_id)
 
         conflicts = []
         for field in (*FIELDS, *STATUS_FIELDS):
             boxes = [_version_box(v, field) for v in versions if field in v["field_coverage"]]
             boxes.extend(fact["value"] for fact in certain if fact["field"] == field)
+            if boxes:
+                pending_issue_fields.pop(field, None)
             if len({(box["state"], canonical(box.get("value"))) for box in boxes}) > 1:
                 conflicts.append(field)
 
@@ -618,29 +620,22 @@ def timeline(path, *, ids=None, start=None, end=None, _db=None):
         if own:
             db.execute("BEGIN")
         try:
-            tables = table_names(db)
-            obs, evidence, virtual = _load_base(db)
-            batches, links, stored = _load_relations(db)
-            if {"observation_occurrences", "attribution_reviews", "observation_evidence"} <= tables:
-                occurrences = []
-                for key, time, body, ev, batch_id, kind, coverage, origin in db.execute(
-                        "SELECT id,observed_at,body,evidence,batch_id,kind,field_coverage,origin "
-                        "FROM observation_occurrences"):
-                    occurrences.append({"id": key, "observed_at": time, "body": body, "evidence": ev,
-                                        "batch_id": batch_id, "kind": kind,
-                                        "field_coverage": decode(coverage), "origin": origin})
-                reviews = []
-                for batch_id, key, time, body, candidates, reason in db.execute(
-                        "SELECT batch_id,id,observed_at,body,candidates,reason FROM attribution_reviews"):
-                    reviews.append({"batch_id": batch_id, "id": key, "observed_at": time, "body": body,
-                                    "candidates": decode(candidates), "reason": reason})
+            v4 = db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            if v4:
+                validate_v4_structure(db)
+                validate_ownership(db)
+            obs, evidence, virtual = _load_base(db, ids)
+            batches, links, stored = _load_relations(db, ids, legacy=not v4)
+            if v4:
+                occurrences, reviews = _read_v4(db, ids)
+                if meta_value(db, "revision_rule") != RULE_VERSION:
+                    occurrences, reviews = _review_previous_rule(occurrences, reviews, evidence)
             else:
                 frozen = _load_legacy_reviews(db)
                 occurrences, reviews = _resolve_legacy(obs, evidence, virtual, batches, links, stored, frozen)
             rows = _build_rows(obs, evidence, batches, occurrences, reviews)
             result["rows"] = [row for row in rows
-                              if (ids is None or row["id"] in ids)
-                              and not (start and row["observed_at"] < start)
+                              if not (start and row["observed_at"] < start)
                               and not (end and row["observed_at"] >= end)]
         finally:
             if own:
@@ -685,11 +680,46 @@ def capture_snapshot(db):
 # Writer transaction and upgrade
 
 
-def _field_coverage(batch, row, kind, extra):
-    if kind == "full":
-        return full_coverage(extra)
-    fields = batch["field_coverage"].get(kind, [])
-    return sorted(set(fields))
+def _prepare_rebuild(db, version):
+    """Prepare backed-up data. Return whether all plans still need recomputation."""
+    if version == SCHEMA_VERSION:
+        gap = db.execute("""SELECT 1 FROM signal_revisions GROUP BY event_id
+            HAVING min(revision) != 1 OR max(revision) != count(*) LIMIT 1""").fetchone()
+        require(not gap, "incomplete revision history; restore a matching backup")
+    if version != SCHEMA_VERSION:
+        migrate(db)
+        resolve_legacy_and_persist(db)
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    elif meta_value(db, "revision_rule") != RULE_VERSION:
+        _, evidence, _ = _load_base(db)
+        occurrences, reviews = _read_v4(db)
+        updated, reviews = _review_previous_rule(occurrences, reviews, evidence)
+        if len(updated) != len(occurrences):
+            _persist_relations(db, updated, reviews)
+    set_meta(db, "revision_rule", RULE_VERSION)
+    set_meta(db, "legacy_attribution", "done")
+    # Repair before accepting new observations. New events cannot fill a hole
+    # in an older log, and superseded content cannot be invented from today's facts.
+    expected = meta_value(db, "revision_count")
+    if expected is not None and expected != _count(db, "signal_revisions"):
+        prior = _prior_times(db)
+        _revise(db, prior.keys(), prior)
+        require(expected == _count(db, "signal_revisions"),
+                "incomplete revision history; restore a matching backup")
+        return False
+    return True
+
+
+def _prior_times(db, ids=None):
+    where, params = _plan_filter(ids)
+    return dict(db.execute("SELECT id,max(observed_at) FROM observations" + where + " GROUP BY id", params))
+
+
+def _revise(db, plans, prior):
+    from .events import revise
+    _record_ownership(db)
+    revise(db, sorted(plans), prior)
+    set_meta(db, "revision_count", _count(db, "signal_revisions"))
 
 
 def write_db(path, rows, new, batch=None, _capture=None):
@@ -705,12 +735,7 @@ def write_db(path, rows, new, batch=None, _capture=None):
         validate_schema(db)
         old_version = db.execute("PRAGMA user_version").fetchone()[0]
         require(old_version in (0, 2, 3, 4), "unsupported database version")
-        legacy = old_version != 4
-        repair = False
-        if old_version == 4:
-            validate_v4_structure(db)
-            repair = (bool(missing_revisions(db)) or meta_value(db, "revision_rule") != RULE_VERSION)
-        needs_work = legacy or repair
+        needs_work = needs_rebuild(db, old_version)
         if batch is not None and "collection_batches" in table_names(db):
             prior = db.execute("SELECT body FROM collection_batches WHERE batch_id=?",
                                (batch["batch_id"],)).fetchone()
@@ -720,16 +745,7 @@ def write_db(path, rows, new, batch=None, _capture=None):
             if backup.exists():
                 backup = backup.with_name(backup.name + "." + uuid4().hex)
             backup_locked(path, backup)
-        if old_version != 4 or repair:
-            migrate(db)
-        if legacy:
-            resolve_legacy_and_persist(db)
-            migrated_plans = {key for key, in db.execute("SELECT DISTINCT id FROM observations")}
-        elif repair:
-            migrate(db)
-            migrated_plans = {key for key, in db.execute("SELECT DISTINCT id FROM observations")}
-        else:
-            migrated_plans = set()
+        recompute_all = needs_work and _prepare_rebuild(db, old_version)
 
         preexisting_batch = False
         if batch is not None:
@@ -741,9 +757,8 @@ def write_db(path, rows, new, batch=None, _capture=None):
                 db.execute("INSERT INTO collection_batches VALUES (?,?)",
                            (batch["batch_id"], canonical(batch)))
         touched = {identifier(r) for r in rows}
-        plans = sorted(touched | migrated_plans)
-        prior_latest = {key: db.execute("SELECT max(observed_at) FROM observations WHERE id=?",
-                                        (key,)).fetchone()[0] for key in plans}
+        prior_latest = _prior_times(db, None if recompute_all else touched)
+        plans = touched | prior_latest.keys()
         inserted = 0
         for position, row in enumerate(rows, 1):
             try:
@@ -757,12 +772,7 @@ def write_db(path, rows, new, batch=None, _capture=None):
                         "SELECT 1 FROM batch_observations WHERE batch_id=? AND id=? AND observed_at=? AND body=?",
                         (batch["batch_id"], key, row["observed_at"], body)).fetchone()),
                         "replay outside batch observation")
-                    require(bool(db.execute(
-                        "SELECT 1 FROM observation_evidence WHERE id=? AND observed_at=? AND body=? AND evidence=?",
-                        (key, row["observed_at"], body, evidence)).fetchone()),
-                        "replay evidence mismatch")
-                coverage = full_coverage(extra) if batch is None or kind == "full" else \
-                    _field_coverage(batch, row, kind, extra)
+                coverage = _batch_coverage(batch, kind, extra)
                 inserted += add(db, row)
                 if batch is not None:
                     db.execute("INSERT OR IGNORE INTO batch_observations VALUES (?,?,?,?)",
@@ -779,7 +789,13 @@ def write_db(path, rows, new, batch=None, _capture=None):
                 if existing is not None:
                     require(decode(existing[0]) == coverage, "occurrence coverage conflict")
                 else:
-                    origin = "replayed" if (preexisting_batch and batch is not None) else "direct"
+                    if preexisting_batch:
+                        frozen = db.execute("""SELECT candidates FROM attribution_reviews
+                            WHERE batch_id=? AND id=? AND observed_at=? AND body=?""",
+                            (batch_id, key, row["observed_at"], body)).fetchone()
+                        require(frozen is not None and evidence in decode(frozen[0]),
+                                "replay outside frozen candidates")
+                    origin = "replayed" if preexisting_batch else "direct"
                     db.execute("""INSERT INTO observation_occurrences
                         (id,observed_at,body,evidence,batch_id,kind,field_coverage,origin)
                         VALUES (?,?,?,?,?,?,?,?)""",
@@ -787,13 +803,8 @@ def write_db(path, rows, new, batch=None, _capture=None):
                                 canonical(coverage), origin))
             except Invalid as err:
                 raise Invalid(f"record {position}: {err}") from None
-        from .events import revise
-        revise(db, plans, prior_latest, {key: set() for key in plans})
-        set_meta(db, "revision_rule", RULE_VERSION)
-        set_meta(db, "legacy_attribution", "done")
-        if old_version != SCHEMA_VERSION or repair:
-            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-        conflicts = sum(bool(plan["conflicts"]) for plan in snapshot(db) if plan["id"] in touched)
+        _revise(db, plans, prior_latest)
+        conflicts = sum(bool(plan["conflicts"]) for plan in snapshot(db, touched))
         result = {"input": len(rows), "inserted": inserted, "duplicates": len(rows) - inserted,
                   "conflicts": conflicts}
         if _capture is not None:
@@ -824,11 +835,12 @@ def save(path, rows, *, batch=None, _capture=None):
         return result
 
 
-def snapshot(db):
+def snapshot(db, ids=None):
+    where, params = _plan_filter(ids)
     query = """SELECT body FROM observations JOIN
-               (SELECT id, max(observed_at) AS observed_at FROM observations GROUP BY id)
+               (SELECT id, max(observed_at) AS observed_at FROM observations""" + where + """ GROUP BY id)
                USING(id, observed_at)"""
-    return current(decode(body) for body, in db.execute(query))
+    return current(decode(body) for body, in db.execute(query, params))
 
 
 def history(path, *, latest=False):
@@ -850,33 +862,12 @@ def upgrade(path, backup):
         validate_schema(db)
         version = db.execute("PRAGMA user_version").fetchone()[0]
         require(version in (0, 2, 3, 4), "unsupported database version")
-        if version == 4:
-            validate_v4_structure(db)
-            missing = missing_revisions(db)
-            if not missing and meta_value(db, "revision_rule") == RULE_VERSION:
-                return {"schema_version": SCHEMA_VERSION, "upgraded": False}
-            backup_locked(path, backup)
-            migrate(db)
-            from .events import revise
-            plans = [key for key, in db.execute("SELECT DISTINCT id FROM observations ORDER BY id")]
-            prior = {key: db.execute("SELECT max(observed_at) FROM observations WHERE id=?",
-                                     (key,)).fetchone()[0] for key in plans}
-            revise(db, plans, prior, {key: set() for key in plans})
-            set_meta(db, "revision_rule", RULE_VERSION)
-            set_meta(db, "legacy_attribution", "done")
-            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            return {"schema_version": SCHEMA_VERSION, "upgraded": True}
+        if not needs_rebuild(db, version):
+            return {"schema_version": SCHEMA_VERSION, "upgraded": False}
         backup_locked(path, backup)
-        migrate(db)
-        resolve_legacy_and_persist(db)
-        from .events import revise
-        plans = [key for key, in db.execute("SELECT DISTINCT id FROM observations ORDER BY id")]
-        prior = {key: db.execute("SELECT max(observed_at) FROM observations WHERE id=?",
-                                 (key,)).fetchone()[0] for key in plans}
-        revise(db, plans, prior, {key: set() for key in plans})
-        set_meta(db, "revision_rule", RULE_VERSION)
-        set_meta(db, "legacy_attribution", "done")
-        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        if _prepare_rebuild(db, version):
+            prior = _prior_times(db)
+            _revise(db, prior.keys(), prior)
     return {"schema_version": SCHEMA_VERSION, "upgraded": True}
 
 
