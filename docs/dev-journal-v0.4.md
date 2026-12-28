@@ -737,3 +737,88 @@ OpenAffiliate 当前 API 持久留存许可仍为 `UNKNOWN`，台账 `retain_unk
 - macOS launchd 系统定时器实际触发（未安装）；Linux cron 已于第 51 步补充二实际触发两轮。
 - 其他 Linux 发行版与裸机（AC-70 只要求 macOS 与 Linux 两平台；Ubuntu 24.04 WSL2 已测）。
 - OpenAffiliate 许可的后续澄清（若维护者回复，按新条款重新评估）。
+
+## 第 53–58 步 · 固化边界用例、修复并准备本地候选（2026-12-28）
+
+**PASS。** 七组产品边界用例已纳入自动化套件；四组缺陷与一组新要求在旧实现上按预期失败后修复通过。全量离线回归 **339/339 PASS**，旧库原件摘要不变。本段未提交、未推送、未发布。
+
+### 第 53 步 · 先写测试复现（未改业务代码）
+
+新增 8 个测试方法（含 1 个冲突补充），复用[固定输入](../tests/sync_v04_fixtures.py)、[封闭传输与临时库](../tests/sync_v04_support.py)，落点与[路线图](handoff-v0.4-step52.md)一致：
+
+| 用例 | 测试落点 | 旧版实测 |
+| --- | --- | --- |
+| AC-67a | `tests.test_sync_v04_research.Research.test_ac67a_free_text_conditions_change_is_queryable_but_numeric_rule_is_incomparable` | 通过 |
+| AC-67b | `...test_ac67b_duration_change_is_one_change_without_commission_numeric_change` | 通过 |
+| AC-67c | `...test_ac67c_quote_text_only_changes_are_queryable_without_single_value_rises` | 失败：`AssertionError: 0 != 1`（U 无原文事件；O 因旧映射把两版都当 50% 也无事件） |
+| AC-68a | `tests.test_sync_daily.SyncDaily.test_ac68a_daily_script_inherits_offline_setting_without_requests_or_database` | 失败：`AssertionError: 0 != 2`（脚本强制联网） |
+| AC-63a | `tests.test_sync_v04_transactions.Transactions.test_ac63a_declared_batch_members_must_match_stored_batch_observations` | 失败：状态期望退出 3 实际 0 |
+| AC-63a 正例 | `...test_ac63a_empty_directory_and_identical_replay_remain_valid` | 通过（合法空目录与相同观察重放不被误拒） |
+| AC-58a | `tests.test_openaffiliate_api.OpenAffiliateAPI.test_ac58a_multi_tier_quote_is_kept_in_full_and_never_hits_single_value_rules` | 失败：`{'mode':'percent','amount':50}` 而非 conditional 待核 |
+| AC-56a | `tests.test_klibon_sync.KlibonSync.test_ac56a_negated_lifetime_without_months_keeps_duration_unknown_and_terms` | 失败：duration 为 `OBSERVED` 而非 `UNKNOWN` |
+
+复现命令（旧版）：`PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest -v` 加上述 8 个测试名，结果 `Ran 8 tests ... FAILED (failures=5)`。
+
+### 第 54 步 · 离线开关与批次一致性
+
+| 文件 | 改动 | 验证 |
+| --- | --- | --- |
+| `examples/sync-daily.sh` | 删除命令行前缀 `RADAR_OFFLINE=0`，继承调用者设置；未设置时仍为联网默认 | AC-68a：继承 `RADAR_OFFLINE=1` 时退出 2、日志 `sync: offline`、零请求、不建库；直接 `sync` 对照一致 |
+| `src/affiliate_radar/sync_state.py` | `success_batch` 核对批次声明 `list_coverage.ids` 与 `batch_observations` 实际成员集合及观察时点；损坏状态由只读状态与启动前检查共同拒绝，事务回滚保留原库 | AC-63a：数量相同但成员不同的篡改使状态和同步均退出 3、零请求、事实与 `schema_meta` 不变；空目录与重放正例通过 |
+| `README.md`、`README.zh-CN.md` | 删除“脚本强制 `RADAR_OFFLINE=0`”的临时提醒，改为继承说明 | 双语一致 |
+
+`PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest tests.test_sync_daily tests.test_sync_v04_transactions -q`：**22/22 PASS**（10.386 秒）。
+
+### 第 55 步 · 收紧字段映射
+
+| 文件 | 改动 | 依据 |
+| --- | --- | --- |
+| `src/affiliate_radar/openaffiliate_api.py` | `normalize_fee` 增加 `single_value`：percentage/flat 的 `rate` 文本必须是约定单值格式（单个数，可带 `%` 或货币符号/代码）；含 `then` 等额外文字时不再取首个数字当单一费率，改为 `conditional` 保留原文待核；原有条件关键词、tiered/hybrid、缺币种与未核语义不变 | AC-58a：`value=50, rate=50% then 20%` 完整保留在 raw，规范化值为 `conditional`，`search --percent-min 50` 为 review，不命中 +20 个百分点；既有精确小数等样例仍通过 |
+| `src/affiliate_radar/klibon.py` | 无 `duration_months` 时仅对未被否定词（`not/no/never/non`）修饰的 `lifetime` 确认为终身，其余保留原文并让期限为 UNKNOWN | AC-56a：`15% recurring, not lifetime` 期限 UNKNOWN，terms 原文保留 |
+
+`PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest tests.test_openaffiliate_api tests.test_klibon_sync tests.test_sync_v04_fields -q`：**46/46 PASS**（28.082 秒）。
+
+### 第 56 步 · 报价原文变化可查
+
+| 文件 | 改动 | 兼容性 |
+| --- | --- | --- |
+| `src/affiliate_radar/events.py` | `CHANGE_FIELDS` 新增 `quote`；`quote_box` 仅取 `raw` 中获准留存的 `commission`、`payout`、`restrictions`，不比较响应元数据、状态说明或营销文字；`point` 支持 `quote` 及同刻 `CONFLICT`；`derive` 在规范字段未产生变化的观察才生成 `quote` 事件，`comparable=false`、`reason=text_only`（冲突为 `quote_conflict`），无方向、单位或差额；数值计算不跨冲突 | 新事件键含字段 `quote`，不改既有事件键、数值阈值、默认规则含义或已保存规则；未核报价规范字段仍为 UNKNOWN |
+| `src/affiliate_radar/tables.py` | CSV 中 `quote` 值显示规范化原文子集 | 仅新增字段展示分支 |
+| `docs/contract-v2.md`、`docs/product.md`、`docs/test-cases.md`、两份 README | 记录 `quote` 契约、移除“仅原文改动仍会漏报”的旧限制说明、补充自动化落点 | 双语一致 |
+
+验收：`PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest tests.test_sync_v04_research tests.test_signals tests.test_events tests.test_checks -q` **68/68 PASS**（22.568 秒）；新增 `...test_ac67c_quote_conflict_never_becomes_a_numeric_direction_or_bridges_periods` **1/1 PASS**。AC-67a/b/c 全过，AC-31、AC-66、AC-67 原用例全部保留通过（可比变动仍只报一次，未知/冲突不跨期计算）。
+
+### 第 57 步 · 全量回归与双平台验收
+
+**全量离线回归。** 命令 `PYTHONPATH=src RADAR_OFFLINE=1 RADAR_LEGACY_TEST_DB="$PWD/../research/v02/list13.sqlite3" python3.11 -B -m unittest discover -s . -v`：**339/339 PASS**（unittest 133.627 秒，零失败零跳过）；`git diff --check` 通过；旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。
+
+**真实双源旅程（相同候选树，独立空库，允许联网；仅源码运行，非候选包）。**
+
+| 项目 | macOS 27.3 arm64 / CPython 3.11.13 / SQLite 3.54.1 | Linux Ubuntu 24.04 WSL2 x86_64 / CPython 3.12.3 |
+| --- | --- | --- |
+| 来源准入 | 两源 enabled；`sync --status` 空库 NEVER，不建库 | 同左 |
+| 首次同步 | 退出 0，SUCCESS，run 1，10.41 秒；Klibon 68 项/1 请求/48,183 字节，OpenAffiliate 1,684 项/1 请求/4,525,560 字节，重复 0 | 退出 0，SUCCESS，run 1，12.11 秒；两源计数与字节数同上 |
+| 重复同步 | 退出 0，SUCCESS，run 2，16.69 秒；插入 68 与 1,684，重复 0 | 退出 0，SUCCESS，run 2，22.99 秒；插入 68 与 1,684，重复 0 |
+| 离线状态/筛选/导出 | status SUCCESS、stale=false；search `match 196 / review 1,360 / exclude 196`（共 1,752）；stats 27 类；export-plans 写入 1,752 行、1,963,737 字节；`signals --event field_changed` 0 行 | 同左（导出 1,752 行、1,963,737 字节） |
+| 每日脚本实跑 | 退出 0，run 3，日志 `sync-20261228T091845Z-69314.log` 记 `exit_code=0`（耗时 21.90 秒） | 退出 0，日志 `sync-20261228T092013Z-59602.log`，started 09:20:13Z / finished 09:20:46Z，`exit_code=0` |
+| 每日脚本离线继承 | 新库 + `RADAR_OFFLINE=1`：退出 2，日志 `sync: offline`，库不存在 | 同左，退出 2，库不存在 |
+| 真实网络故障恢复 | 未注入（本机 `sandbox-exec` 被环境禁止；以合成超时用例与 Linux 实跑覆盖） | `unshare -rn`：退出 3，FAILED，两源 `{stage: request, code: connection_failed, offset: 0}`，0.18 秒；恢复同步退出 0，SUCCESS，run 5 |
+| 库核对 | `integrity_check=ok`，外键空；batches 6、observations 5,256、plans 1,752；库 87,019,520 字节 | `integrity_check=ok`，外键空；batches 8、observations 7,008；库 171,610,112 字节 |
+
+说明：本日两源实际内容较第 52 步未变，`signals --event field_changed` 为 0 行；筛选分布变化来自第 55 步把无法确认单值的报价改为待核。首次旅程从空库到导出约 30 秒内，低于 600 秒目标。未安装任何定时器；Linux cron 触发见第 51 步补充二。
+
+### 第 58 步 · 本地候选与打包核验
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建脚本 | `scripts/build_candidate.py` 的 `MODULES` 补齐 `__main__`、`directory_http`、`klibon_sync`、`openaffiliate_api`、`sync`、`sync_state` 共 24 个模块；ZIP 样例清单补 `sync-daily.sh`、`affiliate-radar-sync.cron`、`com.affiliateradar.daily-sync.plist` 共 12 个示例；保留严格清单校验与 `.sh` 可执行位 |
+| 候选包 | `../local-builds/step58/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip`，SHA-256 `e1575830803b750f2c59334df90dfc9e695ce9772efef126d38406c7cd3ba71c`，274,247 字节；版本仍为 `0.2.0rc1`；第二次独立构建 `cmp` 一致 |
+| 包内容 | ZIP 22 项；`SHA256SUMS` 逐项 OK；wheel 含 24 个模块与 6 个 dist-info 文件；旧包 `../local-builds/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip`（`e6953586…`）保留未覆盖 |
+| 全新环境离线安装 | `python3.11 -m venv` 新建环境，`pip install --no-index --find-links wheels --require-hashes -r requirements.txt` 成功（affiliate-radar 0.2.0rc1、PyYAML 6.0.5）；`radar --help` 与 `python -m affiliate_radar --help` 均列出 19 个子命令 |
+| 安装后功能与摘要 | `demo.csv` 导入 5 条、`search --tag backup` 为 match 3 / review 1 / exclude 1；`period-1/2.json` 各导入 4 条，`signals` 命中 1；空库 `sync --status` 为 NEVER 且不建库；已安装 24 个模块字节与 wheel 完全一致 |
+| 已知限制 | 候选包仅 macOS arm64 / CPython 3.11；Linux 只验证源码树；macOS launchd 实际触发与 macOS 真实网络故障注入未测；OpenAffiliate 实时计数随日期变化；包未发布 |
+| 回退方法 | 未提交、未推送；源码基于 `52fa5d9` 的工作树，可 `git checkout -- .` 回退本次改动（保留未跟踪文档需另行处理）；旧候选包仍在 `../local-builds/` 原路径 |
+
+### 候选树清单摘要
+
+清单算法同前：按路径排序，每行 `sha256  路径`，对整份清单求 SHA-256。清单范围：`git ls-files` 的 150 个跟踪文件加未跟踪的 `docs/handoff-v0.4-step52.md`，排除本日志（会继续增长）后共 150 个文件。清单 SHA-256：`446b96e5dc955ae0b3c50464f0bd662ae49501fdd08ca8d6ea02f6321a087853`。新增的 `docs/handoff-v0.4-step58.md` 不在清单内。

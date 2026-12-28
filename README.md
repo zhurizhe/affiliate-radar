@@ -49,11 +49,14 @@ radar --db research.sqlite3 export-plans --percent-min 30 --status all --output 
 radar --db research.sqlite3 sync
 radar --db research.sqlite3 history --id klibon:activitysmith
 radar --db research.sqlite3 events --id klibon:activitysmith
+radar --db research.sqlite3 signals --event field_changed
 radar --db research.sqlite3 signals --field commission --direction up --minimum 20 --unit percentage_point
 RADAR_OFFLINE=1 radar --db research.sqlite3 search --percent-min 30
 ```
 
-Each sync adds a new observation at its own UTC time. The first observation is a local baseline, not a market change. A rise is reported only when billing event, duration and conditions are comparable; missing or conflicting evidence stays visible instead of producing a number. Disappearing from a directory is recorded as `absent_ids` for that run, never as a closure.
+The first observation sets a local baseline. Start with `signals --event field_changed` to see which fields changed, including changes to duration or conditions alone. Use `--field quote` for quote text changes that normalized fields do not explain; these have no direction or numeric difference. Then filter by numeric difference if needed. Add `--status incomparable` to the numeric query to see why a comparison was unavailable. A missing listing appears in `absent_ids` and stays in the local database.
+
+The tool shows recorded values and sources. You decide how the terms affect you. A multi-rate offer or a rate text that does not confirm a single value stays conditional and pending review; quote-only edits are listed as `quote` text changes. Use `history --id ID` to compare the wording across observations.
 
 Saved rules run separately from sync:
 
@@ -79,6 +82,8 @@ radar --db monitor.sqlite3 signals --field commission --direction up --minimum 1
 The full synthetic walkthrough, with expected outputs, is in the [quickstart](docs/quickstart.md).
 
 ### Daily local sync
+
+**Offline use** · `examples/sync-daily.sh` inherits `RADAR_OFFLINE` from its caller. Set `RADAR_OFFLINE=1` in the timer environment or on the command line to make the scripted sync exit 2 with zero requests and no database; leave it unset for normal scheduled sync.
 
 `examples/sync-daily.sh` is a single-shot foreground wrapper around the same `sync` command. It keeps one log per run (start/end UTC, JSON report, diagnostics, original exit code), never overwrites an earlier log and never installs a timer. All paths must be absolute:
 

@@ -220,6 +220,17 @@ class KlibonSync(SyncCase):
         for secret in ("irrelevant", "guard-secret", "guard.invalid", "earnings_per_sale", "agentPrompt", "min_payout"):
             self.assertNotIn(secret, evidence)
 
+    def test_ac56a_negated_lifetime_without_months_keeps_duration_unknown_and_terms(self):
+        s = self.scenario()
+        terms = "15% recurring, not lifetime"
+        item = dict(f.K_A, terms=terms, commission=dict(f.K_A["commission"], recurring=True))
+        self.collect(s, [f.k(item)])
+        record = s.latest(f.K_ID)["observation"]
+        observed(self, record, commission={"mode": "percent", "amount": 15}, recurring=True,
+                 duration=None, conditions=terms)
+        self.assertEqual(record["raw"]["commission"], item["commission"])
+        self.assertEqual(record["raw"]["kind"], None)
+
     def test_partial_schema_and_invalid_known_values_abort_the_entire_source(self):
         s = self.scenario()
         self.collect(s, [BASE_PAGE])

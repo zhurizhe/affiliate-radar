@@ -49,11 +49,14 @@ radar --db research.sqlite3 export-plans --percent-min 30 --status all --output 
 radar --db research.sqlite3 sync
 radar --db research.sqlite3 history --id klibon:activitysmith
 radar --db research.sqlite3 events --id klibon:activitysmith
+radar --db research.sqlite3 signals --event field_changed
 radar --db research.sqlite3 signals --field commission --direction up --minimum 20 --unit percentage_point
 RADAR_OFFLINE=1 radar --db research.sqlite3 search --percent-min 30
 ```
 
-每次同步按各自的 UTC 时点新增一次观察。首次观察只是本地基线，不代表市场变化。只有计费事件、期限和条件都可比较时才报告涨幅；证据缺失或冲突会如实保留，不会编造数字。某项目从目录中消失只记为当轮的 `absent_ids`，从不记为关闭。
+首次观察建立本地基线。先用 `signals --event field_changed` 看哪些字段变了，包括期限或条件单独变化。规范字段未解释的报价原文变化可用 `--field quote` 查，它没有方向或数值差额。再按需筛选数值差额。给数值查询追加 `--status incomparable` 可查看无法计算的原因。目录缺席只记为 `absent_ids`。
+
+脚本展示记录值和出处。实际待遇是否改善由你判断。分档报价或无法确认单一费率的原文保持待核；仅报价原文的改动列为 `quote` 文本变化。请用 `history --id ID` 对照前后原文。
 
 保存的规则与同步分开运行：
 
@@ -79,6 +82,8 @@ radar --db monitor.sqlite3 signals --field commission --direction up --minimum 1
 带预期结果的完整合成教程见[快速入门](docs/quickstart.md)。
 
 ### 每日本机同步
+
+**离线注意**　`examples/sync-daily.sh` 继承调用者的 `RADAR_OFFLINE`。在定时器环境或命令行设置 `RADAR_OFFLINE=1` 时，脚本内的同步会退出 2、零请求且不建库；正常定时同步保持不设置即可。
 
 `examples/sync-daily.sh` 是同一 `sync` 命令的单次前台包装。它每轮保留一个日志（开始/结束 UTC、JSON 报告、诊断、原退出码），不覆盖旧日志，也不安装定时任务。所有路径必须为绝对路径：
 

@@ -42,7 +42,7 @@ set -- --db "$RADAR_DB" sync
 if [ -n "${RADAR_SOURCE:-}" ]; then
   set -- "$@" --source "$RADAR_SOURCE"
 fi
-RADAR_OFFLINE=0 PYTHONPATH="$RADAR_SRC" "$RADAR_PYTHON" -B -m affiliate_radar "$@" >>"$log" 2>&1
+PYTHONPATH="$RADAR_SRC" "$RADAR_PYTHON" -B -m affiliate_radar "$@" >>"$log" 2>&1
 status=$?
 if ! printf 'finished_at=%s\nexit_code=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$status" >>"$log" 2>/dev/null; then
   echo "sync-daily: cannot append to log" >&2

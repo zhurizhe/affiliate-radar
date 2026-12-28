@@ -393,6 +393,24 @@ class OpenAffiliateAPI(SyncCase):
         self.collect(s, [SUCCESS])
         research.Research.assert_shortlist(self, s)
 
+    def test_ac58a_multi_tier_quote_is_kept_in_full_and_never_hits_single_value_rules(self):
+        s = self.scenario()
+        quote = dict(f.O_A["commission"], value=50, rate="50% then 20%")
+        for at, commission in ((f.T1, f.O_A["commission"]), (f.T2, quote)):
+            s.sync(f.O, at=at, grant="synthetic", wire=[f.o(dict(f.O_A, commission=commission))])
+        latest = s.latest(f.O_ID)["observation"]
+        self.assertEqual(latest["raw"]["commission"], quote)
+        self.assertEqual(latest["commission"], {"state": "OBSERVED", "value": {"mode": "conditional", "rate": "50% then 20%"}})
+        shortlist = s.cli("search", "--percent-min", "50", "--status", "all", offline=True)
+        self.assertEqual(shortlist["counts"], {"match": 0, "review": 1, "exclude": 0})
+        row, = shortlist["rows"]
+        self.assertEqual((row["id"], row["status"]), (f.O_ID, "review"))
+        self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
+        changes = [event for event in s.events("--id", f.O_ID) if event["field"] == "commission"]
+        self.assertEqual([(event["comparable"], event["reason"], event["delta"], event["direction"]) for event in changes],
+                         [(False, "composite_rate", None, None)])
+        self.assertEqual(s.cli("export-signals", *f.UP, "--output", s.work / "rises.csv", offline=True)["written"], 0)
+
     def test_price_changes_use_corroborated_event_without_inventing_new_rises(self):
         s = self.scenario()
         for at, a in ((f.T1, f.O_A), (f.T2, f.open_fee(50)), (f.T3, f.open_fee(50))):

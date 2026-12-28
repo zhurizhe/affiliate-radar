@@ -4,6 +4,22 @@
 
 按[测试计划](test-plan.md)记录结果，行为依据[产品文档](product.md)和[需求规格](requirements.md)。[阶段 0 记录](phase-0/progress.md)只对应原研究和模拟。历次执行范围见 [M1 记录](progress.md)与 [M2 记录](progress-v03.md)。各例独立，除指定的来源输入、真实研究和变体外使用以下合成数据。
 
+## 产品边界补充用例
+
+对应[变化监测的职责边界](requirements.md#变化监测的职责边界)。以下为 2026-12-28 对 `52fa5d9` 的离线复核。使用[合成输入](../tests/sync_v04_fixtures.py)、独立临时库和封闭网络替身，两次观察依次为 T1、T2。末列记录本轮实际结果，未加入自动化套件。
+
+| 用例与需求 | 仅修改所列字段 | 预期 | 本轮观察 |
+| --- | --- | --- | --- |
+| AC-67a · AR-18、19、30 | O 的 A 从 30% 变 50%，两期 conditions 都是 `For every completed sale` | 能查到佣金字段变化，前后证据可查。数值规则不可比，不能猜测为 sale | 符合。无阈值查询和 CSV 各一条，差额空，原因为 event_unresolved |
+| AC-67b · AR-18、19 | O 的 A 两期均为 recurring、30%，duration 从 12 months 变 6 months | 可按期限找到一次变化，不生成佣金数值变化 | 符合。只查 commission 得零条，包含 duration 得一条 |
+| AC-58a · AR-04、27、30 | O 的 A 从 30% 变为 value=50、rate=`50% then 20%` | 保留完整报价，50% 单值筛选待核，不命中 +20 个百分点 | 不符合。筛选及涨幅均误命中 |
+| AC-56a · AR-04、27 | K 的 A 标记 recurring=true，无月数，terms 为 `15% recurring, not lifetime` | 保留原文，期限未知，不能由关键词确认终身 | 不符合。期限为 OBSERVED lifetime |
+| AC-67c · AR-13、18、27 | O 的 A 保持 value=50，rate 从 `50% then 20%` 变为 `50% then 10%`。另测 U 保持未核，报价从 80% 变为 70% | 能单独查到各自报价原文差异，未核报价保持未知，不生成单值涨跌 | 新要求未实现。两组 history 均保留两版，events 均无变更 |
+| AC-68a · AR-25、31 | 每日脚本继承 RADAR_OFFLINE=1，空库，准备两源成功响应 | 与直接调用 sync 一致，退出 2，零请求，不建库 | 不符合。退出 0，发起两次模拟请求并建库 |
+| AC-63a · AR-28、29 | K 实收 A，在临时库把批次声明的 A 换成 B，保持数量不变，再查状态并同步 A | 状态和同步均拒绝不一致记录，退出 3，零请求，不生成缺席结论 | 不符合。状态仍为 SUCCESS，下轮误报 B 缺席 |
+
+2026-12-28 第 53–56 步已将上述七组用例纳入自动化套件（[研究流程](../tests/test_sync_v04_research.py)、[每日调度](../tests/test_sync_daily.py)、[同步事务](../tests/test_sync_v04_transactions.py)、[OpenAffiliate](../tests/test_openaffiliate_api.py)、[Klibon](../tests/test_klibon_sync.py)）并修正实现；AC-67a、67b 在旧版即通过，其余五组在旧版按预期失败后通过。复现与修复记录见[开发日志](dev-journal-v0.4.md)。
+
 ## 测试数据
 
 同一批有 A、B、C、D、E 五个计划。source 为 demo，source_url 为 https://example.org/ 加计划 ID，observed_at 为 2026-01-10T00:00:00Z。默认类别 backup、允许 content、事件 sale、结算门槛 50 USD。A 的申请入口为 https://example.org/apply/A 。空白记 UNKNOWN。
@@ -205,7 +221,7 @@ AC-49 至 AC-68 除注明的旧库、授权原件与连续执行外，每例用�
 - K 为 Klibon 全目录。HTTP 200，正文 total=1、limit=100、offset=0、programs=[A]。license.id 为 CC-BY-4.0，url 为 `https://creativecommons.org/licenses/by/4.0/`，attribution 为 `Klibon https://klibon.com/programs`。无缓存头。A 的 slug=A、name=Pine、url=`https://klibon.com/programs/A`、category=backup、cookie_days=30、updated_at=2026-01-08T10:00:00Z、terms=`15% one-time`，commission 为 type=percent、percent=15、recurring=false。
 - O 为 OpenAffiliate 全目录。HTTP 200，API-Version 为 1，Age 为 0，Cache-Control 为 `public, s-maxage=3600, stale-while-revalidate=86400`。正文 total=2、filters={}、programs=[A,U]。A 的 slug=A、name=Pine、url=`https://example.org/A`、signupUrl=`https://example.org/join/A`、category=backup、network=N1、tags=[backup]、status=active、statusNote=null、verified=true、createdAt=2025-12-01、updatedAt=2026-01-08、lastVerifiedAt=2026-01-07。commission 为 mode=percentage、value=30、rate=`30%`、type=one-time、conditions=`per sale`。cookieDays=0、approval=manual、payout.minimum=25、payout.currency=USD、restrictions=[]。
 - U 复制 O 的 A，改 slug=U、name=Elm、两链接尾部 A 改 U、verified=false、commission.value=80、rate=`80%`。删除 lastVerifiedAt、cookieDays、approval、payout。未列的可选字段缺省。O50 表示只改 A 的 value=50、rate=`50%`。K0、O0 只改 total=0、programs=[]。
-- 默认按现有台账，只启用 K。涉及 O 成功或请求的合成用例均在替身内单独授予合成来源读取、留存和本机研究权限，无分发权，不改变生产授权。K、O 单独执行各指显式选源。单页成功均为 1 次目录 GET、0 次详情，bytes 等于实际输入正文字节数。F 表示首个请求连接超时，1 次请求、0 字节、total=null、received=unique=0、stage=request。已启动后源失败的共同断言为整轮退出 3，失败源无新批次/观察/修订、无缺席结论、原成功不变。
+- 第 52 步起默认启用 K 和 O。合成测试仍用隔离传输，可显式撤销或替换授权，不访问外网。K、O 单独执行各指显式选源。单页成功均为 1 次目录 GET、0 次详情，bytes 等于实际输入正文字节数。F 表示首个请求连接超时，1 次请求、0 字节、total=null、received=unique=0、stage=request。已启动后源失败的共同断言为整轮退出 3，失败源无新批次/观察/修订、无缺席结论、原成功不变。
 
 ### 准入、请求与字段
 

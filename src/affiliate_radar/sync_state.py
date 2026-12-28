@@ -84,6 +84,10 @@ def success_batch(db, adapter, item):
             and ids == sorted(ids) and all(TOKEN.fullmatch(slug) for slug in ids)
             and batch["detail_coverage"]["ids"] == [] and batch["field_coverage"]["detail"] == []
             and "list" in batch["field_coverage"], "sync batch scope")
+    stored = db.execute("SELECT id, observed_at FROM batch_observations WHERE batch_id=?",
+                        (item["batch_id"],)).fetchall()
+    require(sorted({key for key, _ in stored}) == [adapter.SOURCE + ":" + slug for slug in ids]
+            and all(at == batch["completed_at"] for _, at in stored), "sync batch members")
     require(all(count(item[key]) for key in ("inserted", "duplicates", "conflicts"))
             and item["inserted"] + item["duplicates"] == len(ids) and item["conflicts"] <= len(ids),
             "sync write counts")

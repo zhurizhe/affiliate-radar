@@ -99,6 +99,18 @@ def offer(program):
     return terms if terms or original is not None else original
 
 
+SINGLE_PERCENT = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%?\s*$")
+SINGLE_AMOUNT = re.compile(r"^\s*(?:[$€£]\s*)?(\d+(?:\.\d+)?)(?:\s*[A-Z]{3})?\s*$")
+
+
+def single_value(mode, rate):
+    """A rate text must stay in an agreed single-value format to trust the structured value."""
+    if not text(rate):
+        return True
+    pattern = SINGLE_PERCENT if mode == "percentage" else SINGLE_AMOUNT
+    return bool(pattern.fullmatch(rate))
+
+
 def normalize_fee(offer):
     mode, rate = offer.get("mode"), offer.get("rate")
     if mode in ("tiered", "hybrid"):
@@ -112,6 +124,8 @@ def normalize_fee(offer):
     if offer.get("type") in ("tiered", "hybrid") or any(
         text(term) and CONDITIONAL.search(term) for term in terms
     ):
+        return dict(mode="conditional", rate=rate) if text(rate) else None
+    if not single_value(mode, rate):
         return dict(mode="conditional", rate=rate) if text(rate) else None
     if mode == "percentage":
         return dict(mode="percent", amount=value)

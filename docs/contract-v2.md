@@ -2,6 +2,12 @@
 
 继承[契约 1](contract.md)的身份、字段状态、输入验证、许可、整批事务及返回码。2026-12-23 补充采集关系和旧库待核语义。存储版本 4 沿用业务契约 2、规则格式和逻辑事件键。以下是目标行为，实施状态见[开发交接](handoff-schema-4.md)。第 26 步的[独立预期](../tests/monitoring_cases.py)与[合成输入](../tests/data/monitoring)保留。
 
+## 字段变化与数值规则
+
+查询已跟踪字段变化用 `signals --event field_changed`。重复传入 `--field` 可选多个字段。仅筛字段时，已发生的变化可以命中，即使 `comparable=false`。附加方向或数值阈值后，无法比较的候选归入 `INCOMPARABLE`。默认只展示命中行，查看该组用 `--status incomparable`。数值方向描述记录值的变化，实际条款的影响由使用者判断。
+
+**报价原文变化。** 规范字段之外，获准留存的报价原文子集（`raw.commission`、`raw.payout`、`raw.restrictions`）单独按 `quote` 字段核对。同一观察已由规范字段变化解释时不重复生成 `quote` 事件；仅报价原文变化时生成 `field_changed`，`field=quote`、`comparable=false`、`reason=text_only`，无方向、单位或差额。同刻冲突版本标为 `CONFLICT`，原因 `quote_conflict`，不跨冲突计算数值。未核报价的规范字段保持 UNKNOWN，原文差异仍可查。原始响应元数据、状态说明等营销文字不参与比较。不改变现有事件键、数值阈值或已保存规则的含义。
+
 ## 观察、证据与兼容
 
 - 计划身份仍是 `(source, source_id)`，同名、跨来源、跨渠道均不合并；旧身份约束不变。`observed_at` 转 UTC，表示来源被观察的时点，不是商家上线或条款实际生效时刻。`updated_at`、`verified_at` 不替代它。

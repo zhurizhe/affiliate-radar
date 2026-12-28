@@ -4,6 +4,7 @@ from decimal import Decimal
 from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
+import re
 import sqlite3
 import time
 from urllib.error import HTTPError
@@ -91,7 +92,13 @@ def convert(p, lic, version, when, detail=False):
     partial = "on some products" in terms.lower()
     recurring = {"state": "UNKNOWN", "reason": "partial products"} if partial else c["recurring"]
     months = c.get("duration_months")
-    duration = f"{months} months" if months is not None else ("lifetime" if "lifetime" in terms else None)
+    if months is not None:
+        duration = f"{months} months"
+    elif re.search(r"\blifetime\b", terms, re.IGNORECASE) and not re.search(
+            r"\b(?:not|no|never|non)[\s-]+lifetime\b", terms, re.IGNORECASE):
+        duration = "lifetime"
+    else:
+        duration = None
     require(c["type"] in ("percent", "fixed"), "commission mode")
     if partial or terms.lower().startswith("up to"):
         fee = dict(mode="conditional", rate=terms)

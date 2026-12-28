@@ -45,6 +45,8 @@ def format_box(field, box):
         return "true" if value else "false"
     if field in ("tags", "promotion", "restrictions"):
         return "; ".join(value)
+    if field == "quote":
+        return canonical(value)
     return str(value)
 
 

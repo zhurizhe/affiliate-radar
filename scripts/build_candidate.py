@@ -15,7 +15,7 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["versi
 STEM = f"AffiliateRadar-{VERSION}-macos-arm64-py311"
 YAML_NAME = "pyyaml-6.0.5-cp311-cp311-macosx_11_0_arm64.whl"
 YAML_HASH = "20923b6b33608f3d296a1ad81f123046fd7a75bdc0fd2e6f5e91919e501dff54"
-MODULES = "__init__ browse checks cli current events export files klibon model monitoring openaffiliate query reports signals sources store tables".split()
+MODULES = "__init__ __main__ browse checks cli current directory_http events export files klibon klibon_sync model monitoring openaffiliate openaffiliate_api query reports signals sources store sync sync_state tables".split()
 
 
 def digest(data):
@@ -64,7 +64,8 @@ def build(wheel_dir, folder):
     with ZipFile(BytesIO(yaml)) as dep:
         files["licenses/PyYAML.txt"] = dep.read("pyyaml-6.0.5.dist-info/licenses/LICENSE")
     for sample in ("demo.csv", "demo.json", "contract.csv", "contract.json",
-                   "period-1.json", "period-2.json", "period-3.json", "watch.json", "check-cron.sh"):
+                   "period-1.json", "period-2.json", "period-3.json", "watch.json", "check-cron.sh",
+                   "sync-daily.sh", "affiliate-radar-sync.cron", "com.affiliateradar.daily-sync.plist"):
         files["examples/" + sample] = (ROOT / "examples" / sample).read_bytes()
     files["SHA256SUMS"] = "".join(f"{digest(files[k])}  {k}\n" for k in sorted(files)).encode()
     folder.mkdir(parents=True, exist_ok=True)

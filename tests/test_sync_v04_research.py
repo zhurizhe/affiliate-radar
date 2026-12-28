@@ -172,6 +172,127 @@ class Research(SyncCase):
                 self.assertEqual(s.cli("export-signals", *f.UP, "--output", out, offline=True)["written"], 0)
                 self.assertEqual(csv_records(out), [])
 
+    def test_ac67a_free_text_conditions_change_is_queryable_but_numeric_rule_is_incomparable(self):
+        s = self.scenario()
+        for at, value in ((f.T1, 30), (f.T2, 50)):
+            s.sync(f.O, at=at, grant="synthetic",
+                   wire=[f.o(f.open_fee(value, conditions="For every completed sale"))])
+        rows = s.cli("signals", "--event", "field_changed", offline=True)["rows"]
+        self.assertEqual([(row["event"]["plan_id"], row["event"]["field"], row["status"]) for row in rows],
+                         [(f.O_ID, "commission", "MATCH")])
+        event = rows[0]["event"]
+        self.assertEqual((event["comparable"], event["reason"], event["delta"], event["direction"], event["unit"]),
+                         (False, "event_unresolved", None, None, None))
+        self.assertEqual((event["before"]["observed_at"], event["after"]["observed_at"]), (f.T1, f.T2))
+        self.assertEqual((event["before"]["value"]["value"]["amount"], event["after"]["value"]["value"]["amount"]),
+                         (30, 50))
+        output = s.work / "changes.csv"
+        self.assertEqual(s.cli("export-signals", "--event", "field_changed", "--output", output, offline=True)["written"], 1)
+        exported, = csv_records(output)
+        self.assertEqual(tuple(exported[key] for key in ("plan_id", "event_type", "field", "before", "after",
+                                                         "comparable", "delta", "direction", "unit", "reason")),
+                         (f.O_ID, "field_changed", "commission", "30%", "50%", "false", "", "", "", "event_unresolved"))
+        self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
+        candidates = s.cli("signals", *f.UP, "--status", "incomparable", offline=True)["rows"]
+        self.assertEqual([(row["status"], row["event"]["reason"]) for row in candidates],
+                         [("INCOMPARABLE", "event_unresolved")])
+        self.assertEqual(s.cli("export-signals", *f.UP, "--output", s.work / "rises.csv", offline=True)["written"], 0)
+        self.assertEqual(csv_records(s.work / "rises.csv"), [])
+
+    def test_ac67b_duration_change_is_one_change_without_commission_numeric_change(self):
+        s = self.scenario()
+        base = f.O_A["commission"]
+        for at, duration in ((f.T1, "12 months"), (f.T2, "6 months")):
+            fee = dict(base, type="recurring", duration=duration)
+            s.sync(f.O, at=at, grant="synthetic", wire=[f.o(dict(f.O_A, commission=fee))])
+        changes = s.cli("signals", "--field", "duration", "--event", "field_changed", offline=True)["rows"]
+        self.assertEqual([(row["event"]["field"], row["event"]["before"]["value"]["value"],
+                           row["event"]["after"]["value"]["value"], row["event"]["comparable"],
+                           row["event"]["reason"]) for row in changes],
+                         [("duration", "12 months", "6 months", False, "text_only")])
+        self.assertEqual(s.cli("signals", "--field", "commission", "--event", "field_changed", offline=True)["rows"], [])
+        self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
+        output = s.work / "duration.csv"
+        self.assertEqual(s.cli("export-signals", "--field", "duration", "--event", "field_changed",
+                               "--output", output, offline=True)["written"], 1)
+        exported, = csv_records(output)
+        self.assertEqual((exported["field"], exported["before"], exported["after"], exported["comparable"],
+                          exported["delta"]), ("duration", "12 months", "6 months", "false", ""))
+
+    def test_ac67c_quote_text_only_changes_are_queryable_without_single_value_rises(self):
+        verified = self.scenario()
+        for at, rate in ((f.T1, "50% then 20%"), (f.T2, "50% then 10%")):
+            verified.sync(f.O, at=at, grant="synthetic", wire=[f.o(f.open_fee(50, rate=rate))])
+        history = verified.cli("history", "--id", f.O_ID, offline=True)["rows"]
+        self.assertEqual([point["versions"][0]["observation"]["raw"]["commission"]["rate"] for point in history],
+                         ["50% then 20%", "50% then 10%"])
+        changes = verified.cli("signals", "--event", "field_changed", "--field", "commission",
+                               "--id", f.O_ID, offline=True)["rows"]
+        self.assertEqual(len(changes), 1)
+        event = changes[0]["event"]
+        self.assertEqual((event["field"], event["comparable"], event["reason"], event["delta"], event["direction"]),
+                         ("commission", False, "composite_rate", None, None))
+        self.assertEqual((event["before"]["value"]["value"], event["after"]["value"]["value"]),
+                         ({"mode": "conditional", "rate": "50% then 20%"},
+                          {"mode": "conditional", "rate": "50% then 10%"}))
+        self.assertEqual((event["before"]["observed_at"], event["after"]["observed_at"]), (f.T1, f.T2))
+        output = verified.work / "quote-verified.csv"
+        self.assertEqual(verified.cli("export-signals", "--event", "field_changed", "--field", "commission",
+                                      "--id", f.O_ID, "--output", output, offline=True)["written"], 1)
+        exported, = csv_records(output)
+        self.assertEqual((exported["before"], exported["after"], exported["comparable"], exported["delta"]),
+                         ("50% then 20%", "50% then 10%", "false", ""))
+        self.assertEqual(verified.cli("signals", *f.UP, offline=True)["rows"], [])
+        self.assertEqual(verified.cli("export-signals", *f.UP, "--output", verified.work / "quote-rises.csv",
+                                      offline=True)["written"], 0)
+
+        unverified = self.scenario()
+        for at, value in ((f.T1, 80), (f.T2, 70)):
+            unverified.sync(f.O, at=at, grant="synthetic",
+                            wire=[f.o(dict(f.O_U, commission=dict(f.O_U["commission"], value=value, rate=f"{value}%")))])
+        latest = unverified.latest(f.U_ID)["observation"]
+        self.assertEqual(latest["commission"], {"state": "UNKNOWN", "reason": "unverified"})
+        self.assertEqual([point["versions"][0]["observation"]["raw"]["commission"]["value"]
+                          for point in unverified.cli("history", "--id", f.U_ID, offline=True)["rows"]], [80, 70])
+        rows = unverified.cli("signals", "--event", "field_changed", "--id", f.U_ID, offline=True)["rows"]
+        self.assertEqual(len(rows), 1)
+        event = rows[0]["event"]
+        self.assertEqual((event["field"], event["comparable"], event["reason"], event["delta"], event["direction"]),
+                         ("quote", False, "text_only", None, None))
+        self.assertEqual((event["before"]["value"]["value"]["commission"]["value"],
+                          event["after"]["value"]["value"]["commission"]["value"]), (80, 70))
+        self.assertEqual((event["before"]["observed_at"], event["after"]["observed_at"]), (f.T1, f.T2))
+        output = unverified.work / "quote-unverified.csv"
+        self.assertEqual(unverified.cli("export-signals", "--event", "field_changed", "--id", f.U_ID,
+                                        "--output", output, offline=True)["written"], 1)
+        exported, = csv_records(output)
+        self.assertEqual((exported["field"], exported["comparable"], exported["delta"], exported["direction"]),
+                         ("quote", "false", "", ""))
+        self.assertIn('"value":80', exported["before"])
+        self.assertIn('"value":70', exported["after"])
+        self.assertEqual(unverified.cli("signals", *f.UP, offline=True)["rows"], [])
+
+    def test_ac67c_quote_conflict_never_becomes_a_numeric_direction_or_bridges_periods(self):
+        s = self.scenario()
+
+        def quote(value):
+            return dict(f.O_U, commission=dict(f.O_U["commission"], value=value, rate=f"{value}%"))
+
+        for at, value in ((f.T1, 80), (f.T2, 70), (f.T2, 75), (f.T3, 60), (f.T4, 65)):
+            s.sync(f.O, at=at, grant="synthetic", wire=[f.o(quote(value))])
+        changes = s.cli("signals", "--event", "field_changed", "--field", "quote", "--id", f.U_ID, offline=True)["rows"]
+        self.assertEqual([(row["event"]["observed_at"], row["event"]["reason"], row["event"]["comparable"],
+                           row["event"]["delta"], row["event"]["direction"]) for row in changes],
+                         [(f.T2, "quote_conflict", False, None, None),
+                          (f.T3, "quote_conflict", False, None, None),
+                          (f.T4, "text_only", False, None, None)])
+        self.assertEqual(changes[0]["event"]["after"]["value"]["state"], "CONFLICT")
+        self.assertEqual(changes[1]["event"]["before"]["value"]["state"], "CONFLICT")
+        self.assertEqual(changes[2]["event"]["before"]["value"]["value"]["commission"]["value"], 60)
+        self.assertEqual(changes[2]["event"]["after"]["value"]["value"]["commission"]["value"], 65)
+        self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
+        self.assertEqual(s.latest(f.U_ID)["observation"]["commission"], {"state": "UNKNOWN", "reason": "unverified"})
+
     def test_ac67_later_klibon_list_does_not_clear_historical_detail(self):
         s = self.scenario()
         # Start before T1 so the second request, after the 510 ms wait, lands at T1.

@@ -11,7 +11,8 @@ from .model import canonical, require
 
 CHANGE_FIELDS = ("product", "category", "tags", "website", "signup_url", "channel", "market", "promotion",
                  "commission", "event", "recurring", "duration", "conditions", "cookie_days",
-                 "payout", "approval", "refund", "restrictions")
+                 "payout", "approval", "refund", "restrictions", "quote")
+QUOTE_KEYS = ("commission", "payout", "restrictions")
 NUMERIC = {"commission", "cookie_days", "payout"}
 BASIS = {"commission": ("event", "product", "conditions", "recurring", "duration"),
          "cookie_days": ("conditions",), "payout": ("conditions",)}
@@ -35,7 +36,25 @@ def reference(version, field=None):
     return result
 
 
+def quote_box(version):
+    """Approved stored quote text only: no response metadata, notes or marketing text."""
+    raw = version["observation"].get("raw")
+    if not isinstance(raw, dict):
+        return None
+    value = {key: raw[key] for key in QUOTE_KEYS if key in raw}
+    return {"state": "OBSERVED", "value": value} if value else None
+
+
 def point(snapshot, field):
+    if field == "quote":
+        pairs = [(v, quote_box(v)) for v in snapshot["versions"]]
+        pairs = [(v, box) for v, box in pairs if box is not None]
+        if not pairs:
+            return None
+        values = unique({k: box[k] for k in ("state", "value")} for _, box in pairs)
+        value = values[0] if len(values) == 1 else {"state": "CONFLICT", "versions": values}
+        return {"observed_at": snapshot["observed_at"], "value": value,
+                "evidence": unique(reference(v) for v, _ in pairs)}
     versions = [v for v in snapshot["versions"] if field in v["field_coverage"]]
     facts = [fact for fact in snapshot.get("certain", []) if fact["field"] == field]
     if not versions and not facts:
@@ -58,7 +77,9 @@ def state_reason(box, field):
 
 def comparison(field, before, after):
     if field not in NUMERIC:
-        return {"comparable": False, "reason": "text_only", "delta": None, "unit": None, "direction": None, "warnings": []}
+        conflict = field == "quote" and any(p["value"].get("state") == "CONFLICT" for p in (before, after))
+        reason = "quote_conflict" if conflict else "text_only"
+        return {"comparable": False, "reason": reason, "delta": None, "unit": None, "direction": None, "warnings": []}
     result = {"comparable": False, "reason": None, "delta": None, "unit": None, "direction": None,
               "warnings": sorted(set(before.get("warnings", []) + after.get("warnings", [])))}
     def reject(reason):
@@ -133,7 +154,10 @@ def derive(snapshots):
     from .current import recurrence_warning
     for snapshot in snapshots:
         pending = {issue["field"] for issue in snapshot.get("attribution_issues", [])}
+        changed = False
         for field in CHANGE_FIELDS:
+            if field == "quote":
+                continue
             if field in pending:
                 previous.pop(field, None)
                 continue
@@ -154,7 +178,15 @@ def derive(snapshots):
             before = previous.get(field)
             if before is not None and canonical(before["value"]) != canonical(after["value"]):
                 append("field_changed", field, snapshot, before, after, comparison(field, before, after))
+                changed = True
             previous[field] = after
+        quote = point(snapshot, "quote")
+        if quote is not None:
+            before = previous.get("quote")
+            if (not changed and before is not None
+                    and canonical(before["value"]) != canonical(quote["value"])):
+                append("field_changed", "quote", snapshot, before, quote, comparison("quote", before, quote))
+            previous["quote"] = quote
         if "program_status" in pending:
             continue
         status = point(snapshot, "program_status")

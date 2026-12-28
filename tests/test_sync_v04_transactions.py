@@ -76,6 +76,52 @@ class Transactions(SyncCase):
         self.assertEqual(s.counts(), (3, 2, 2))
         self.assertEqual([event for event in s.events() if event["type"] == "closed"], [])
 
+    def test_ac63a_declared_batch_members_must_match_stored_batch_observations(self):
+        s = self.scenario()
+        report, _ = s.sync(f.K, wire=[f.k(f.K_A)])
+        batch_id = source_of(report, f.K)["last_success"]["batch_id"]
+        before = s.facts()
+        before_events = s.events("--id", f.K_ID)
+        (body,), = rows(s.db, "SELECT body FROM collection_batches WHERE batch_id=?", (batch_id,))
+        batch = json.loads(body)
+        self.assertEqual(batch["list_coverage"]["ids"], ["A"])
+        self.assertEqual(rows(s.db, "SELECT id FROM batch_observations WHERE batch_id=?", (batch_id,)),
+                         [(f.K_ID,)])
+        batch["list_coverage"]["ids"] = ["B"]
+        altered = json.dumps(batch, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        with closing(sqlite3.connect(s.db)) as conn, conn:
+            conn.execute("UPDATE collection_batches SET body=? WHERE batch_id=?", (altered, batch_id))
+        tampered = s.facts()
+        knobs = rows(s.db, "SELECT * FROM schema_meta ORDER BY key")
+        self.assertEqual(tampered["batch_observations"], before["batch_observations"])
+        self.assertIsNone(s.status(code=3))
+        self.assertEqual(s.facts(), tampered)
+        out, err, trace = s.call("sync", "--source", f.K, code=3, expected_calls=[], at=f.T2,
+                                 wire=[f.k(f.K_A)])
+        self.assertEqual(out, "")
+        self.assertTrue(err.strip())
+        self.assertEqual(trace["calls"], [])
+        self.assertEqual(s.facts(), tampered)
+        self.assertEqual(rows(s.db, "SELECT * FROM schema_meta ORDER BY key"), knobs)
+        self.assertEqual(s.events("--id", f.K_ID), before_events)
+        self.assertEqual(s.cli("search", offline=True)["rows"][0]["id"], f.K_ID)
+
+    def test_ac63a_empty_directory_and_identical_replay_remain_valid(self):
+        empty = self.scenario()
+        report, _ = empty.sync(f.K, wire=[f.k()])
+        empty.success(report, f.K, [], f.T1, pages=[{"offset": 0, "count": 0}])
+        self.assertEqual(empty.status(at=f.T1)["outcome"], "SUCCESS")
+        replay = self.scenario()
+        result, _ = replay.sync(f.K, wire=[f.k(f.K_A)])
+        _, batch = replay.success(result, f.K, [f.K_ID], f.T1)
+        before = replay.facts()
+        version = replay.latest(f.K_ID)
+        payload = replay.input("same-rows.json", [dict(version["observation"], observation_kind="list")])
+        metadata = replay.input("same-batch.json", batch)
+        self.assertEqual(replay.cli("import", payload, "--batch", metadata, offline=True)["duplicates"], 1)
+        self.assertEqual(replay.facts(), before)
+        self.assertEqual(replay.status(at=f.T1)["outcome"], "SUCCESS")
+
     def test_ac62_lock_contention_and_readonly_running_snapshot(self):
         s = self.scenario()
         ready, release = s.control / "ready", s.control / "release"
