@@ -22,6 +22,13 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, f"{self.prog}: invalid arguments (see --help)\n")
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error("repeated option")
+        setattr(namespace, self.dest, self.const if self.nargs == 0 else values)
+
+
 def arguments():
     parser = Parser(prog="radar", description="Research affiliate program terms locally")
     parser.add_argument("--db", type=Path, default=Path("radar.sqlite3"), help="local SQLite file")
@@ -63,6 +70,12 @@ def arguments():
     collection.add_argument("--slug", action="append", default=[], help="fetch this program detail; repeat as needed")
     collection.add_argument("--page-size", type=int, default=100, help="directory page size, 1-100")
     collection.add_argument("--scope-revision", type=int, default=1, help="positive integer recorded for this scope")
+    sync = commands.add_parser("sync", help="synchronize enabled affiliate directories online")
+    mode = sync.add_mutually_exclusive_group()
+    mode.add_argument("--source", choices=("klibon", "openaffiliate"), action=Once,
+                      help="synchronize only this enabled directory")
+    mode.add_argument("--status", action=Once, nargs=0, const=True,
+                      help="read the last synchronization status locally without contacting sources")
     rule_save = commands.add_parser("rule-save", help="save a new immutable local rule revision")
     rule_save.add_argument("--name", required=True, help="rule name used in the state key")
     rule_save.add_argument("--revision", type=int, required=True, help="positive revision number")
@@ -244,9 +257,26 @@ def execute(args):
         return save(args.db, rows, batch=batch)
 
 
+def run_sync(args):
+    from . import sync
+
+    result = sync.status(args.db) if args.status else sync.synchronize(args.db, args.source)
+    if result.report is not None:
+        # Own the buffer so a failed write is handled here, with no retry at interpreter shutdown.
+        with open(sys.stdout.fileno(), "wb", closefd=False) as stdout:
+            stdout.write((canonical(result.report) + "\n").encode("utf-8"))
+    if result.error is not None:
+        print(f"sync: {result.error}", file=sys.stderr)
+    elif result.exit_code:
+        print(f"sync: {result.report['outcome'].lower()}", file=sys.stderr)
+    return result.exit_code
+
+
 def main():
     args = arguments()
     try:
+        if args.command == "sync":
+            return run_sync(args)
         result = execute(args)
         print(canonical(result))
     except (klibon.CollectionFailure, CheckFailure) as error:

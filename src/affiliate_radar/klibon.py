@@ -1,4 +1,4 @@
-"""Klibon public v1. Only fetch() requests network access."""
+"""Klibon public v1 acquisition and field conversion."""
 from datetime import datetime, timezone
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
@@ -15,6 +15,8 @@ from .sources import FROZEN, LIST_SHA, LIVE, Unavailable, ingest
 
 API = "https://klibon.com/api/v1/open/programs"
 BY = "https://creativecommons.org/licenses/by/4.0/"
+LIST_FIELDS = frozenset({"merchant", "channel", "category", "website", "signup_url", "updated_at", "cookie_days"})
+COMMISSION_FIELDS = frozenset({"commission", "recurring", "duration", "conditions"})
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -119,6 +121,57 @@ def convert(p, lic, version, when, detail=False):
     return row
 
 
+def list_fields(programs):
+    # Omission from the listing schema leaves detail evidence intact.
+    schemas = {("commission" in p, "terms" in p) for p in programs.values()}
+    require(not schemas or schemas in ({(True, True)}, {(False, False)}),
+            "inconsistent listing field coverage")
+    return LIST_FIELDS | COMMISSION_FIELDS if schemas == {(True, True)} else LIST_FIELDS
+
+
+def list_row(program, license, when, fields):
+    if "commission" in fields:
+        row = convert(program, license, "v1", when)
+    else:
+        row = dict(source="klibon", source_id=program["slug"], merchant=program["name"],
+                   source_url=program["url"], observed_at=when, version="v1", license=license,
+                   channel="Klibon", category=program.get("category"), website=program.get("website"),
+                   signup_url=program.get("join_url"), updated_at=program.get("updated_at"),
+                   cookie_days=program.get("cookie_days"))
+    return dict(row, observation_kind="list")
+
+
+def list_suffix(page_size, offset):
+    return f"?limit={page_size}" + (f"&offset={offset}" if offset else "")
+
+
+def list_programs(get_page, page_size, *, accept_page=None, exact_page_size=False):
+    programs, licenses, pages = {}, {}, []
+    total = None
+    while total is None or len(programs) < total:
+        offset = len(programs)
+        data, lic = get_page(offset)
+        if total is None:
+            total = data["total"]
+        require(type(total) is int and total >= 0 and type(data["total"]) is int
+                and data["total"] == total and type(data["offset"]) is int
+                and data["offset"] == offset and isinstance(data["programs"], list),
+                "inconsistent page")
+        count = len(data["programs"])
+        expected = min(page_size, total - offset)
+        require(count <= expected and (count > 0 or total == 0)
+                and (not exact_page_size or count == expected), "incomplete page")
+        for p in data["programs"]:
+            slug = p["slug"]
+            require(isinstance(slug, str) and TOKEN.fullmatch(slug) and slug not in programs,
+                    "duplicate or invalid listing slug")
+            programs[slug], licenses[slug] = p, lic
+        pages.append(dict(offset=offset, count=count))
+        if accept_page is not None:
+            accept_page(total, len(programs))
+    return programs, licenses, pages, total
+
+
 def replay(db, path):
     def read():
         try:
@@ -182,30 +235,18 @@ def collect(db, *, directory=False, slugs=(), page_size=100, scope_revision=1, c
     location = "permission"
     try:
         LIVE.check("v1")
-        programs, licenses, pages = {}, {}, []
-        total = None
-        while total is None or len(programs) < total:
-            offset = len(programs)
+
+        def get_page(offset):
+            nonlocal location
             location = f"list offset {offset}"
             LIVE.check("v1")
-            data = client.get(f"?limit={page_size}" + (f"&offset={offset}" if offset else ""))
-            lic = license_info(data)
-            if total is None:
-                total = data["total"]
-            require(type(total) is int and total >= 0 and type(data["total"]) is int
-                    and data["total"] == total and type(data["offset"]) is int
-                    and data["offset"] == offset and isinstance(data["programs"], list),
-                    "inconsistent page")
-            count = len(data["programs"])
-            require(count <= min(page_size, total - offset)
-                    and (count > 0 or total == 0), "incomplete page")
-            for p in data["programs"]:
-                slug = p["slug"]
-                require(isinstance(slug, str) and TOKEN.fullmatch(slug) and slug not in programs,
-                        "duplicate or invalid listing slug")
-                programs[slug], licenses[slug] = p, lic
-            pages.append(dict(offset=offset, count=count))
-            report.update(total=total, list_received=len(programs))
+            data = client.get(list_suffix(page_size, offset))
+            return data, license_info(data)
+
+        def accept_page(total, received):
+            report.update(total=total, list_received=received)
+
+        programs, licenses, pages, total = list_programs(get_page, page_size, accept_page=accept_page)
         require(set(slugs) <= programs.keys(), "selected detail absent from listing")
         details = []
         for slug in slugs:
@@ -221,26 +262,12 @@ def collect(db, *, directory=False, slugs=(), page_size=100, scope_revision=1, c
             report["detail_received"] += 1
         when = now()
         rows = []
-        list_fields = {"merchant", "channel", "category", "website", "signup_url", "updated_at", "cookie_days"}
-        # A field missing from the listing schema is NOT_COVERED, not a detail erasure.
-        schemas = {("commission" in p, "terms" in p) for p in programs.values()}
-        require(not schemas or schemas in ({(True, True)}, {(False, False)}),
-                "inconsistent listing field coverage")
-        if schemas == {(True, True)}:
-            list_fields.update(("commission", "recurring", "duration", "conditions"))
+        fields = list_fields(programs)
         if directory:
             for slug, p in programs.items():
                 if slug in slugs:
                     continue  # Verified detail also proves this directory member; one complete row.
-                if "commission" in list_fields:
-                    row = convert(p, licenses[slug], "v1", when)
-                else:
-                    row = dict(source="klibon", source_id=slug, merchant=p["name"], source_url=p["url"],
-                               observed_at=when, version="v1", license=licenses[slug], channel="Klibon",
-                               category=p.get("category"), website=p.get("website"),
-                               signup_url=p.get("join_url"), updated_at=p.get("updated_at"),
-                               cookie_days=p.get("cookie_days"))
-                rows.append(dict(row, observation_kind="list"))
+                rows.append(list_row(p, licenses[slug], when, fields))
         for p, lic in details:
             rows.append(dict(convert(p, lic, "v1", when, True), observation_kind="detail"))
         meta.update(completed_at=when, outcome="SUCCESS",
@@ -249,9 +276,9 @@ def collect(db, *, directory=False, slugs=(), page_size=100, scope_revision=1, c
                                        total=total, pages=pages),
                     detail_coverage=dict(ids=slugs, complete=True, requested=slugs, count=len(slugs),
                                          requested_count=len(slugs), failed_count=0),
-                    field_coverage=dict(list=sorted(list_fields) if directory else [],
-                                        detail=sorted(list_fields | {"commission", "recurring", "duration", "conditions",
-                                                                    "payout", "approval", "refund", "restrictions"})))
+                    field_coverage=dict(list=sorted(fields) if directory else [],
+                                        detail=sorted(fields | COMMISSION_FIELDS
+                                                      | {"payout", "approval", "refund", "restrictions"})))
         location = "validation or commit"
         result = ingest(db, LIVE, "v1", lambda: iter(rows), metadata=meta, _capture=_capture)
         report.update(result)

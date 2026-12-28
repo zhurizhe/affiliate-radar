@@ -722,7 +722,7 @@ def _revise(db, plans, prior):
     set_meta(db, "revision_count", _count(db, "signal_revisions"))
 
 
-def write_db(path, rows, new, batch=None, _capture=None):
+def write_db(path, rows, new, batch=None, _capture=None, *, _before_commit=None):
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE")
@@ -809,10 +809,12 @@ def write_db(path, rows, new, batch=None, _capture=None):
                   "conflicts": conflicts}
         if _capture is not None:
             _capture.update(capture_snapshot(db))
+        if _before_commit is not None:
+            _before_commit(db, result)
         return result
 
 
-def save(path, rows, *, batch=None, _capture=None):
+def save(path, rows, *, batch=None, _capture=None, _before_commit=None):
     require(rows or batch is not None, "empty input")
     require(batch is not None or not any("observation_kind" in row for row in rows), "observation kind requires batch coverage")
     if batch is not None:
@@ -826,11 +828,20 @@ def save(path, rows, *, batch=None, _capture=None):
                 require(kind in batch.get("field_coverage", {}), "batch field coverage missing")
                 if "program_status" in row:
                     require("program_status" in batch["field_coverage"][kind], "status outside field coverage")
+    return _save_validated(path, rows, batch, _capture, _before_commit)
+
+
+def prepare_sync(path, start_run):
+    """Publish the initial run with the normal schema setup, without an import."""
+    return _save_validated(path, [], None, None, start_run)
+
+
+def _save_validated(path, rows, batch, _capture, _before_commit):
     if path.exists():
-        return write_db(path, rows, False, batch, _capture)
+        return write_db(path, rows, False, batch, _capture, _before_commit=_before_commit)
     with TemporaryDirectory(dir=path.parent) as tmp:
         staged = Path(tmp) / "new.sqlite3"
-        result = write_db(staged, rows, True, batch, _capture)
+        result = write_db(staged, rows, True, batch, _capture, _before_commit=_before_commit)
         os.link(staged, path)
         return result
 

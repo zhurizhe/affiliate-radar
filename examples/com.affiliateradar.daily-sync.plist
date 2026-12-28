@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Daily AffiliateRadar sync for a user-installed launchd timer. Not installed automatically.
+     Replace every /ABSOLUTE/PATH value, then load it yourself as a user LaunchAgent.
+     It runs examples/sync-daily.sh once a day and never keeps a daemon alive.
+     Sync updates source observations only; saved-rule checks use a separate timer. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.affiliateradar.daily-sync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>/ABSOLUTE/PATH/affiliate-radar/examples/sync-daily.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin</string>
+    <key>RADAR_PYTHON</key>
+    <string>/opt/homebrew/bin/python3.11</string>
+    <key>RADAR_SRC</key>
+    <string>/ABSOLUTE/PATH/affiliate-radar/src</string>
+    <key>RADAR_DB</key>
+    <string>/ABSOLUTE/PATH/radar-data/radar.sqlite3</string>
+    <key>RADAR_LOG_DIR</key>
+    <string>/ABSOLUTE/PATH/radar-data/logs</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>7</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/ABSOLUTE/PATH/radar-data/logs/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/ABSOLUTE/PATH/radar-data/logs/launchd.err.log</string>
+</dict>
+</plist>

@@ -2,71 +2,118 @@
 
 **Collect and filter affiliate programs. Explore opportunities. Monitor changes in program terms.**
 
-AffiliateRadar is an open-source research tool. You choose which programs to follow, which terms to compare and what changes matter to you.
+English · [简体中文](README.zh-CN.md)
 
-## Three things you can research
+AffiliateRadar is an open-source, local-first research tool. You choose which programs to follow, which terms to compare and what changes matter to you. It runs from the source tree with Python 3.11+ and SQLite; no account, key, LLM or paid service is needed for local commands.
 
-- **Program collection and filtering.** Import authorized files or fetch a specific Klibon program. Filter by terms, market, channel and other available fields. Missing information stays visible.
-- **Opportunity discovery.** Browse groups across the full dataset, compare offers and export the evidence behind each result. You decide which opportunities to pursue.
-- **Affiliate signal monitoring.** The local candidate stores observations over time, records observed changes and explicit closures with evidence, answers user-defined signal queries and runs repeatable saved-rule checks. Reports show the values, dates and sources behind each change.
+## Quick start (from a clean checkout)
 
-## Project status
+Tested with CPython 3.11.13 / SQLite 3.54.1 on macOS 27.3 arm64, and with CPython 3.12.3 / SQLite 3.45.1 on Ubuntu 24.04 x86_64 (Linux, WSL2). Use the absolute path of your own Python 3.11+ in the timer examples (`command -v python3`); it is not always `python3.11`.
 
-中文规划文档 v0.3 · [当前开发交接](docs/handoff-schema-4.md) · [开发计划](docs/development-plan.md) · [需求规格](docs/requirements.md) · [产品文档](docs/product.md) · [测试计划](docs/test-plan.md) · [测试用例](docs/test-cases.md)
+```sh
+python3 --version                      # must be 3.11 or newer
+PYTHONPATH=src python3 -B -m affiliate_radar --help
+PYTHONPATH=src python3 -B -m affiliate_radar --db research.sqlite3 sync --status
+```
 
-**Local candidate 0.2.0rc1, unreleased.** See the [offline guide](docs/quickstart.md), [M1 candidate checks](docs/acceptance-0.1.0rc1.md), [M2 acceptance log](docs/progress-v03.md), [M1 acceptance log](docs/progress.md), [contract 1](docs/contract.md) and [contract 2](docs/contract-v2.md). The human comparison in step 21 remains unverified and does not block software acceptance. [Plan v0.2](docs/development-plan-v0.2.md) covers the M1 candidate. The step 35 review in [plan v0.3](docs/development-plan.md) covered the original M2 package. The current source uses [Schema 4](docs/schema-4.md) and revision rule 5. The first write or explicit upgrade backs up older databases before recomputing affected events. Rebuild and verify the package before release.
+The second command lists the real commands. The third is read-only: with no database it reports `outcome: "NEVER"`, creates no file and contacts nothing. If you installed the package, `radar` is the same entry point and every command below can drop the `PYTHONPATH=src python3 -B -m affiliate_radar` prefix.
 
-| Phase | Scope |
-| --- | --- |
-| 0 · Initial research, complete | Preserve the [original findings](docs/phase-0/progress.md) and [v0.1 decision criteria](docs/development-plan-v0.1.md). |
-| 1 · Data foundation, 04–11 | Import local CSV and JSON, keep sources and observations, and handle unknown fields, duplicates and conflicts. |
-| 2 · Discovery and comparison, 12–19 | Add an opt-in Klibon connector and a local importer for an approved historical OpenAffiliate snapshot. Search, compare, measure coverage, group and export results. |
-| 3 · Evaluation and packaging, 20–25 | Compare five real research tasks with manual work. Test the installable package offline and review permissions before any release decision. |
-| 4 · M2 local candidate, 26–35 | Compare observations over time, apply user-defined rules, check batches, explore groups and export evidence. Steps 26–35 are complete, including the step 35 independent review; local delivery stops here. |
+To keep the commands short:
 
-The M1 local candidate covers stages 1–3, and the M2 local candidate adds the monitoring workflow. The Python 3.11+ CLI uses SQLite. With local files, users can run `import`, `search`, `compare`, `stats`, `group`, `export`, `history`, `events`, `signals`, `browse`, `export-plans`, `export-signals`, `rule-save`, `check` and `upgrade` offline without an account, LLM or paid service. Only an explicit `fetch`, `collect` or saved Klibon `check --online` request contacts Klibon. Set `RADAR_OFFLINE=1` to disable it.
+```sh
+alias radar='PYTHONPATH=src python3 -B -m affiliate_radar'
+```
 
-For a development checkout, install with `python3.11 -m pip install .` in a virtual environment. The pinned historical YAML importer also needs the `openaffiliate` extra. Run `radar import examples/demo.csv` and `radar search --tag backup` in the same directory. The default database is `radar.sqlite3`. Use `radar --db FILE` before the command to select another database. Run the source tests with `PYTHONPATH=src python3.11 -m unittest discover -v`.
+### First sync, status and offline research
 
-## Scope and boundaries
+`sync` contacts the enabled public directories. It is the only network action besides explicit `fetch`, `collect` and `check --online`. `RADAR_OFFLINE=1` blocks it.
 
-This repository is for reusable, independently useful community software:
+```sh
+radar --db research.sqlite3 sync
+radar --db research.sqlite3 sync --status
+radar --db research.sqlite3 search --percent-min 30 --status all
+radar --db research.sqlite3 stats --by category
+radar --db research.sqlite3 export-plans --percent-min 30 --status all --output shortlist.csv
+```
 
-- Core CLI, public data schemas, source-adapter interfaces, permitted integrations and import tools.
-- Transparent filtering and general-purpose research methods.
-- Documentation, tests and small synthetic or redistribution-authorized sample datasets.
+- `sync` writes one JSON report to stdout and exits 0 only when every selected source succeeded. It prints no secrets and stores no raw responses.
+- `sync --status` is always local and exits 0, even after a failed run. It shows each source's last attempt, last success, staleness (`>= 86400` seconds), failure stage and whether it is enabled.
+- Default selection is Klibon, then OpenAffiliate; **both are enabled**. OpenAffiliate's grant covers read, local retention and local research only (no redistribution): its About page says the data can be used in your own product (attribution appreciated, not required) and its README states MIT. This project ships code and synthetic examples only; real data is fetched by each user into their own local database. Each observation records license `MIT` and attribution `OpenAffiliate https://openaffiliate.dev`.
+- A default `sync` exits 0 only when both selected sources succeed.
+- Observed on 2026-12-28 UTC (one day's values, not a guarantee): Klibon returned 68 programs in one page of 48,183 bytes; OpenAffiliate returned 1,684 programs in one page of 4,525,560 bytes; each 1 request, 0 detail requests, `FRESH`; inserted 68 and 1,684, duplicates 0. Counts change over time.
+- `search` defaults to `match` only. `--status all` also lists `review` (missing or conditional evidence) and `exclude`. Exports never overwrite an existing file.
 
-It is **not** a shared production affiliate database, paid intelligence feed, collection of proprietary research, or personal business-opportunity portfolio. It does not automatically enroll users in programs, generate sales, post promotional messages, or manage payouts.
+### Look again, history and signals
 
-The local tool should remain usable without a commercial service. Any separate commercial offerings, private analytics, managed datasets or research reports are maintained outside this repository.
+```sh
+radar --db research.sqlite3 sync
+radar --db research.sqlite3 history --id klibon:activitysmith
+radar --db research.sqlite3 events --id klibon:activitysmith
+radar --db research.sqlite3 signals --field commission --direction up --minimum 20 --unit percentage_point
+RADAR_OFFLINE=1 radar --db research.sqlite3 search --percent-min 30
+```
 
-## Responsible data use
+Each sync adds a new observation at its own UTC time. The first observation is a local baseline, not a market change. A rise is reported only when billing event, duration and conditions are comparable; missing or conflicting evidence stays visible instead of producing a number. Disappearing from a directory is recorded as `absent_ids` for that run, never as a closure.
 
-Public accessibility is not permission to scrape, store or redistribute data commercially.
+Saved rules run separately from sync:
 
-- Prefer documented APIs, authorized exports and explicitly permitted public sources.
-- Review each source's terms, access rules, rate limits, commercial-use rights and redistribution rights before enabling an adapter; keep the review date.
-- Do not bypass login gates, CAPTCHAs, access controls or rate limits.
-- Never include credentials, private dashboards, restricted records or production databases in this repository.
-- Distinguish verified observations, estimates and unknown values; do not substitute invented EPC, search volume, conversion rates or earnings for missing evidence.
-- Users are responsible for checking current merchant eligibility and promotional terms before using affiliate links.
+```sh
+radar --db research.sqlite3 rule-save --name watch --revision 1 --input examples/watch.json --output rule-watch-1.json
+radar --db research.sqlite3 check --rule rule-watch-1.json --state watch-state.json --output check-1.json --input examples/period-1.json
+```
 
-## Contributing
+### Offline synthetic walkthrough
 
-Feedback on source availability, normalization, data quality, relevant use cases and reproducible research is welcome through GitHub Issues. Please do not submit secrets or restricted data in issues, examples or pull requests.
+`examples/` holds synthetic records (fictional merchants, `example.org`) that never touch the network:
 
-## License
+```sh
+radar --db demo.sqlite3 import examples/demo.csv
+radar --db demo.sqlite3 search --tag backup
+radar --db demo.sqlite3 compare demo:B demo:A
+radar --db monitor.sqlite3 import examples/period-1.json
+radar --db monitor.sqlite3 import examples/period-2.json
+radar --db monitor.sqlite3 import examples/period-3.json
+radar --db monitor.sqlite3 signals --field commission --direction up --minimum 10 --unit percentage_point
+```
 
-AffiliateRadar software and its synthetic examples use the [MIT License](LICENSE). Third-party data and dependencies retain their own terms. See [source and dependency notices](docs/notices.md).
+The full synthetic walkthrough, with expected outputs, is in the [quickstart](docs/quickstart.md).
 
----
+### Daily local sync
 
-### 中文简介
+`examples/sync-daily.sh` is a single-shot foreground wrapper around the same `sync` command. It keeps one log per run (start/end UTC, JSON report, diagnostics, original exit code), never overwrites an earlier log and never installs a timer. All paths must be absolute:
 
-AffiliateRadar（联盟商机雷达）专注三项能力。
+```sh
+RADAR_PYTHON=/opt/homebrew/bin/python3.11 \
+RADAR_SRC=/ABSOLUTE/PATH/affiliate-radar/src \
+RADAR_DB=/ABSOLUTE/PATH/radar-data/radar.sqlite3 \
+RADAR_LOG_DIR=/ABSOLUTE/PATH/radar-data/logs \
+/ABSOLUTE/PATH/affiliate-radar/examples/sync-daily.sh
+```
 
-1. **联盟项目采集与筛选**　导入或采集获准数据，按自定义条件筛选与对比。
-2. **商业机会发现**　从全库分组、统计和条款证据出发，由用户自行发现和判断机会。
-3. **联盟商业信号监测**　保留历次观察，支持按用户设置的规则查询变化、重复检查和追溯证据。信号价值由用户判断。
+- `examples/affiliate-radar-sync.cron` is a crontab line for Linux (daily 07:30).
+- `examples/com.affiliateradar.daily-sync.plist` is a user LaunchAgent for macOS (daily 07:30). Fill in the absolute paths, validate with `plutil -lint`, then load it yourself with `launchctl bootstrap gui/$(id -u) <path>` if you want it (unload with `launchctl bootout`).
+- Two syncs against the same database never overlap: the later one exits 3, writes `sync: sync_busy` to its own log and sends zero requests.
+- Sync and saved-rule checks are two separate actions. `examples/check-cron.sh` still runs `check` on its own timer and is unchanged.
 
-[本地候选软件 0.2.0rc1](docs/quickstart.md) 采用 MIT 许可，暂未发布。[开发计划 v0.3](docs/development-plan.md) 第 35 步复核针对原候选包。后续源码修复和已知问题见[验收日志](docs/progress-v03.md)，当前源码使用 [Schema 4](docs/schema-4.md) 和修订计算规则 5。首次写入旧库或显式升级会先备份，再重新核对归属及修订。发布前需重建和验证候选包。第 21 步真人对照仍未验证，不阻塞开发。
+### Backup, restore and troubleshooting
+
+- Stop sync before copying; then copy the single `research.sqlite3` file (no `-wal`/`-shm` sidecars are left after a run). Restore by copying it back. Sync state lives inside the same database.
+- `radar --db old.sqlite3 upgrade --backup old.backup.sqlite3` backs up an older database before upgrading it in place.
+- Exit codes: 0 success; 2 bad arguments, offline, disabled source or missing input; 3 storage, network, validation or lock failure. Diagnostics go to stderr as safe identifiers only.
+- `sync: offline` means `RADAR_OFFLINE=1` is set. `sync: sync_busy` means another sync holds the database lock. `sync: retain_unknown` means the source is not enabled. `sync: failed` or `sync: partial` with exit 3: read the JSON report's `failure.stage` and `failure.code`, then run `sync --status` to see the last good success.
+- A failed run never replaces the last success, and a stale marker appears once the last success is 24 hours old.
+
+## Scope and status
+
+- **Local candidate 0.2.0rc1, unreleased.** Source uses [Schema 4](docs/schema-4.md) and revision rule 5. v0.4 is a work-plan version; the package version is unchanged.
+- Supported: macOS and Linux with Python 3.11+, local SQLite, POSIX shell for the timer examples. No native Windows promise, no background service, no cursor-based incremental sync, no cloud sync.
+- Dual-source real-data acceptance (AC-69) was run on 2026-12-28 UTC against both live directories on an independent new database: default dual, each single source, repeat dual, status, search, compare and export all exited 0 with matching per-source counts. See the [permission ledger](docs/phase-0/sources.md) and the [development journal](docs/dev-journal-v0.4.md).
+- Design and evidence: [requirements](docs/requirements.md), [product flow](docs/product.md), [sync contract](docs/contract.md), [test plan](docs/test-plan.md), [test cases](docs/test-cases.md), [v0.4 handoff](docs/handoff-v0.4.md).
+
+The tool is not a shared production affiliate database, paid feed or personal portfolio. It does not enroll you in programs, generate sales, post promotions or manage payouts. Public accessibility is not permission to scrape or redistribute; check [source notices](docs/notices.md) before enabling a source.
+
+## Contributing and license
+
+Feedback and reproducible research on source availability, normalization and data quality are welcome through GitHub Issues. Do not submit secrets, credentials or restricted data.
+
+AffiliateRadar software and its synthetic examples are under the [MIT License](LICENSE). Third-party data and dependencies keep their own terms; see [source and dependency notices](docs/notices.md).

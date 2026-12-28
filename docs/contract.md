@@ -1,4 +1,8 @@
-# 04 · 数据与命令契约 1
+# 数据与命令契约
+
+第 39 步冻结[同步契约](#同步契约-v04)。原契约 1 继续约束标准输入、身份、筛选及原命令。监测与按字段取证沿用[契约 2](contract-v2.md)，各阶段的联网入口和故障输出按对应章节解释。
+
+## 04 · 数据与命令契约 1
 
 对应[计划 v0.2](development-plan-v0.2.md)。输入示例 [JSON](../examples/contract.json) 和 [CSV](../examples/contract.csv) 等价。每行是完整观察，不是补丁。UTF-8 JSON 顶层为数组。CSV 有表头，五个必填列为原文，其余非空格均用 JSON 值编码（含文本的双引号）。拒绝重复键、未知列、坏值及空批次。保留输入标签大小写、顺序、重复和条款换行。
 
@@ -51,3 +55,83 @@
 同一观察的 recurring 和 conditions 均为 OBSERVED 时，用保守的英文文本规则提示两类疑点。一次性标记遇到 recurring 一词（忽略常见直接否定），或循环标记遇到 first payment 且未提及循环，都会生成 warnings.recurring。它只提示读者复查，不裁决条款，不改写原值。规则可能误报或漏报，不能替代原文核验。
 
 --recurring 将疑点归入 review，其他明确不符仍优先排除。未查循环时保留提示，不改变匹配。--missing recurring 仍只查实际未知。stats 中 flagged 是有提示的计划数，与按原字段状态计算的覆盖率分列。相同时点的多版本差异照旧单列为 conflicts。导出的 warnings 列为 JSON 对象。
+
+## 同步契约 v0.4
+
+2026-12-26 设计冻结，源码基线 `d5a0ea9` 尚无该命令。验收用[独立输入与预期](test-cases.md#同步用例-v04)。权限事实以[台账](phase-0/sources.md)和[第 38 步审计](source-audit-v0.4.md)为准。以下限额和时效判断是客户端策略，当前响应及规模仍需实测。
+
+### CLI 与准入
+
+仓库根目录 `PYTHONPATH=src python3 -m affiliate_radar` 与已安装 `radar` 共用 `cli.main` 和退出码。沿用 `[--db FILE]` 在命令前，缺省 `radar.sqlite3`。新增 `sync`、`sync --source klibon`、`sync --source openaffiliate`、`sync --status` 及帮助。两选项互斥且各最多一次。同步写入本身即显式联网，状态和查询永不联网。原 fetch、collect、import、check 保持原格式和退出码。
+
+| 条件（顺序判断） | 结果与副作用 |
+| --- | --- |
+| 帮助或参数错误，含未知源、缩写、重复、非法组合 | 帮助 0。错误 2，只有安全 stderr。均不请求、不建库 |
+| --status | 只读成功 0，即使上次同步失败或离线。无库和有效旧库无同步记录均为 NEVER。非法库、损坏状态或读失败 3，不能降为从未同步 |
+| RADAR_OFFLINE=1、显式源未启用或无可选源 | 2，stderr 报 offline、停用原因或 no_enabled_source。不建库、不取锁、不写尝试、不请求 |
+| 默认选择 | 固定 Klibon → OpenAffiliate，选择准入时已启用且许可齐备者。停用源为 SKIPPED，给出原因，不计分母。单源命令另一源为 NOT_SELECTED |
+| 争锁、建库、结构检查或备份失败 | 3，安全诊断，未启动轮次不发请求、不覆盖已有尝试。输出错误也返回 3，已提交事实以库为准 |
+| 已启动 | 所选全部成功 SUCCESS 为 0。至少一源成功且有失败 PARTIAL、全失败 FAILED 均为 3。单源只会整源成功或失败。能继续安全写库时下一源照常执行 |
+
+复用 [Grant](../src/affiliate_radar/sources.py)，按通道、版本、用途、有效期和在线许可判定。S01 用 LIVE。S03 独立在线授权 `LIVE_OPENAFFILIATE`，**默认启用**：依据官网 About 的数据可用于自有产品声明与 README 的 MIT 声明，授予读取、本地留存与本机研究（`read`/`retain`/`research`），不含再分发（`distribute` 未授予）。本项目只分发代码与合成示例，不随仓分发真实数据；每个使用者在自己的库中留存。授权缺失、版本不符、离线或撤回时仍拒绝。无命令行强制开关。测试授权仅限隔离合成输入。S02 ARCHIVE、S01 冻结文件许可均不能代替在线授权。
+
+每次请求前（含等待后、重试前）、处理返回许可时、入库前和提交前复核。入选后失效记该源 FAILED，阶段 permission，停止后续请求，丢弃未提交内容。未入选来源的旧尝试和成功不变。准入失败不自动删除已有数据。
+
+### 报告和时间
+
+正常完成或逐源失败时 stdout 输出一个 UTF-8 JSON 对象。stderr 仅给安全诊断。启动前错误无结果 JSON。时间统一 UTC、六位小数和 Z，源日期保持日期。未知用 null，真实 0、false、空数组各有本义。以下为必含键。
+
+| 对象 | 内容 |
+| --- | --- |
+| 顶层 | `format_version=1, mode, as_of, run_id, selected, outcome, sources`。mode 为 sync/status。status 取同库最近启动的一轮，selected 为该轮按序选中的通道名。无轮次时 run_id=null、selected 为空、outcome=NEVER |
+| sources 的两项（顺序固定） | `source, plan_source, enabled, disabled_reason, result, skip_reason, last_attempt, last_success, stale`。source 为命令通道，plan_source 为计划前缀。启用情况按当前权限计算，与临时离线开关无关。result 为本轮该源结果，未有轮次为 NEVER。skip_reason 仅本轮跳过时非空。last_attempt 和 last_success 按本源实际尝试顺序取完整尝试摘要，无则 null |
+| 尝试摘要 | `run_id, attempt_id, batch_id, source_version, scope, scope_revision, started_at, finished_at, observed_at, outcome, requests, bytes, total, received, unique, inserted, duplicates, conflicts, list_complete, detail_requested, field_coverage, absent_ids, http, failure`。scope=directory，scope_revision=1。每轮、每源尝试、每个成功批次各有独立 ID。观察取完整目录最后一页接收完成时间，整源一致，等于批次 completed_at。finished_at 为尝试终结时点。来源更新和核验时间随单项观察从 history 查询 |
+| 计数与证据 | requests 含重试，bytes 为实际读取的正文字节。total 为首个有效总数，received 为已解码目录数组项数之和，unique 为其中合法不同 slug 数。未读到页时 total=null、received=unique=0。成功时三数相等且 inserted+duplicates=received，沿用正文计数和冲突定义。batch_id 关联 list_coverage.pages、实际 ID、字段覆盖和 history。detail_requested=0。空目录也保留完整批次，条目数均 0，无观察 |
+| 失败 | `failure={stage,code,offset}`，阶段取 permission/request/response/cache/pagination/validation/identity/commit/interrupted，offset 无关时 null，code 为固定安全类别。成功时 failure=null。失败时无成功 batch_id、observed_at 和 field_coverage，list_complete=false，inserted=duplicates=0，conflicts=null。保留已确认计数。中断无法复原的计数和终结时点用 null |
+
+最近一轮的 result 取 SUCCESS、FAILED、RUNNING、PENDING、NOT_STARTED、SKIPPED 或 NOT_SELECTED。仅 RUNNING、SUCCESS 和 FAILED 构成实际尝试。RUNNING 的终结字段和未落库的计数为 null，failure 也为 null。运行中或留有未终结项时聚合 INCOMPLETE，不假称进程仍活着。每源 stale 仅衡量最后成功采集距 as_of 是否 **≥ 86400 秒**，无成功或时钟回退至采集前为 null。已有失败不改变 status 本身的退出码。
+
+### 请求、完整性与缓存
+
+- 只允许下表固定 HTTPS GET，无账户、Cookie、自定义目标或来自响应的后续 URL。拒绝全部重定向。要求 HTTP 200、UTF-8 JSON 对象，拒绝重复键、非有限数、截断、非 identity 内容编码及与声明长度不符。每次打开和读取超时 15 秒，单次正文上限 8,000,000 字节，读至上限加 1 即停。每源至多 100 页，首个 total 表明将超限时即失败。禁止逐条补抓。
+- 同源请求开始至少相隔 0.51 秒，含重试。仅 429 可对该请求再试一次。Retry-After 支持非负整数秒或 HTTP 日期，按接收时刻算差并向上取整至秒，至少等 1 秒，缺省 1 秒。无效或需等超过 60 秒直接失败。再次 429、超时、连接失败、其他 HTTP 和校验异常均不重试。
+
+| 通道 | 获取和成立条件 |
+| --- | --- |
+| klibon | `https://klibon.com/api/v1/open/programs?limit=100`，后页依已收量加 `&offset=N`。复用 [collect](../src/affiliate_radar/klibon.py) 的 directory 模式，slugs 为空。路径版本 v1，每页检查原 CC-BY-4.0 ID、链接及署名。offset 从 0 连续递增，返回 limit 如有须为 100。每页恰为 min(100, total−offset)，total 不漂移 |
+| openaffiliate | `https://openaffiliate.dev/api/programs`，省略筛选和分页参数。请求与响应头 `API-Version: 1`，缺失或不匹配即失败。一次取全，要求 filters 对象，无有效筛选（空对象、空值或空筛选集合；`sort` 为默认值 `relevance` 视为未筛选，其他 sort 值拒绝）。若返回分页声明，offset、limit 须为 0，不接受下一页、截断或计数不符。存储版本 `api-v1` |
+
+两源均要求非负整数 total（拒绝布尔）、programs 数组、非空合法且全局唯一的 slug。空页只在首个 total=0 时成功。重复、跳页、倒序偏移、结构或关键枚举不符均失败。颠倒页内条目顺序不影响结果。按 slug 排序保存范围，页请求和 HTTP 证据按实际先后。完整性只针对返回范围，无法保证多页来自同一瞬间。
+
+`http` 为按请求顺序排列的数组，每项含 `offset, requested_at, received_at, status, bytes, api_version, date, age, ttl, freshness`。date 为 HTTP Date，age、ttl 用秒。未收到响应的值为空。只存允许的解析结果，禁止保存响应全文、任意错误文字、凭据或营销素材。时效按每次成功接收时算，优先 s-maxage，其次 max-age。年龄取有效 Age 与 max(0, 接收时刻−Date) 中较大者，缺一个用另一个。无有效期或无年龄依据为 UNKNOWN，可在其余校验通过时提交并明示未知。有效期内 FRESH，达到或超过为 STALE，含 stale-while-revalidate 区间，任一页已陈旧拒绝整源。no-store 拒绝留存，no-cache 未重验证、冲突或非法时效值拒绝。无本地响应缓存回退，304 不能刷新成功。HTTP 时效不改写条款、核验日期和每日逾期标记。
+
+### 计划身份和字段映射
+
+沿用 `model.normalize`、TOKEN、日期、链接、有限十进制数和字段状态。已知键类型错误、负金额、非法日期、带凭据的证据链接、冲突别名或身份冲突导致整源失败。忽略新增的无关字段。raw 只保留允许的源事实和比较依据，保留空值、零、原单位及原条件，禁止整行透传、执行 agentPrompt、抓取 logo、营销页或外链。许可对象含名称、证据 URL、署名和修改声明。
+
+| 范围 | 固定映射与覆盖 |
+| --- | --- |
+| S01 | 保持 `klibon:slug`、v1、channel=Klibon，name→merchant，url→source_url，website、join_url→signup_url、category、cookie_days、updated_at 为列表字段。旧 Klibon 计划接续须同 slug、同计划 URL、商家与已知渠道/市场相容。已知冲突整源回滚，不按名称猜测改名 |
+| S01 佣金 | 按现有 convert，commission.type=percent 取 percent 百分点，fixed 取 amount 最小货币单位，按 major 支持的币种换算。terms→conditions，recurring 取布尔，duration_months→“N months”，无月份且明示 lifetime 才取终身。以 up to 开头或含 on some products 的保留 conditional 和原文，部分产品的循环为 UNKNOWN。不用 earnings_per_sale 代替费率。无明确计费事件，不推断 event |
+| S01 覆盖 | 列表全有 commission 与 terms 时另覆盖 commission、recurring、duration、conditions。全无时这四项 NOT_COVERED，混杂拒绝。详情另走原命令，名单验证成功后按详情声明覆盖 approval、refund、payout、restrictions，具体产品佣金仅留许可范围内证据。同步的 detail_coverage.ids 和 field_coverage.detail 均为空，不宣称完成详情 |
+| S03 | 通道 openaffiliate，Grant.source、批次和行的 source 均为 `openaffiliate-api`，source_id=slug，版本 api-v1。name→merchant，证据 source_url 为 `https://openaffiliate.dev/api/programs/{slug}`（定位条目，不代表取过详情）。url→website，signupUrl→signup_url，network→channel，category、tags 按原值。S02 仍为 `openaffiliate:slug`，commit、350 文件、Git 树及可选 PyYAML 校验不变。无经核实的逐项连接证据，不建映射表，不跨两条时间线比较 |
+| S03 核验与时间 | verified 原布尔独立保留，lastVerifiedAt→verified_at，updatedAt→updated_at，createdAt 留 raw，不以本地采集时间补缺。verified 非 true 时保留允许的原始报价和条款，下面的业务条款字段全部 UNKNOWN，reason=unverified，不用核验日期反推布尔。身份、分类、状态和来源日期独立处理 |
+| S03 费率 | commission 对象的 mode 决定报价形态。percentage 的 value 按百分点，flat 为主货币单位并要求 currency。tiered、hybrid 只按 mode 和非空 rate 原文入复合值；rate 为数字时（OpenAPI 允许 string|number）转为十进制文本保留。mode=unknown、单值缺数值、复合缺原文或固定额缺币种均为 UNKNOWN。type 为 tiered/hybrid 或原文有区间、上限、分档、附加门槛时，单值降为 conditional，保留 rate，无可用原文则 UNKNOWN。不从 rate 提取最高值 |
+| S03 条件 | commission.type 为 one-time/recurring 分别映射 false/true，tiered、hybrid、缺失为 UNKNOWN。duration、conditions 原文对应同名字段，缺期限不推终身。commissionDuration、commissionConditions 为顶层别名，主键缺失才回退，同在须一致。仅当 type 明确为 one-time 或 recurring 且 conditions 去首尾空白、忽略大小写后完整等于 `per sale` 时取 event=sale，保留原条件。其余 event=UNKNOWN，不能以 recurring 或网络名称推断 |
+| S03 其他条款 | cookieDays→cookie_days，approval→approval，restrictions 按原顺序，空数组 UNKNOWN。payout.minimum 和 currency→payout 主单位，两项缺一为 UNKNOWN，0 有效。payout.conditions 非空时原文和金额留 raw、门槛为 UNKNOWN，不拿不同限制下的金额比涨跌。approvalTime、payout 的 methods/frequency/conditions 留 raw，payoutMethods 是 methods 别名，沿用同一回退和冲突规则 |
+| S03 状态 | 只接受活动目录。status=active 取 OBSERVED ACTIVE，status_evidence 的 quote 为实际状态词，附条目 URL、同刻 observed_at 和版本。statusNote、statusCheckedAt 如有分存为证据，不从备注推断关闭。缺状态为 UNKNOWN，显式非活动或未知枚举视为范围/版本不符。缺席、404 和抓取失败均不生成 CLOSED。已有完整行有明确关闭证据时仍按契约 2 处理 |
+
+S03 列表统一声明覆盖 merchant、website、signup_url、channel、category、tags、verified、verified_at、updated_at、commission、recurring、duration、conditions、event、cookie_days、approval、payout、restrictions、program_status。所列可选字段逐行缺失、空或未核时为 UNKNOWN。未列字段及详情为 NOT_COVERED。空目录保留请求配置与空 ID 集，不造字段事实。覆盖快照按实际种类进入 observation_occurrences，商家只作身份文本。旧 search 等仍取最新整行，history、events、signals、check 按契约 2 逐字段取证。
+
+相同正文、同刻、同出处重放不增观察，完全相同的批次与关系重放也不增关系和修订。新抓取时间允许新观察，同值不增业务事件。可比佣金必须满足原有 event、产品、条件、循环与期限依据。两端无计费事件时只能报不可比，不能为了展示差额虚构 sale。只比较同源、同版本、同范围的相邻成功目录，`absent_ids` 为前次 ID 减本次 ID 的排序结果，使用完整计划 ID。无可比前批、失败或未完成返回 null。缺席不删行、不造未知观察或关闭事件。
+
+### 每源事务、持久化和恢复
+
+沿用 [Schema 4](schema-4.md)、修订规则 5 和 [store.write_db](../src/affiliate_radar/store.py)。**成功事实只认已提交的 collection_batches。** [batch_metadata](../src/affiliate_radar/monitoring.py) 只接受 SUCCESS 且限制顶层键，不能塞入失败批次。使用已有 `schema_meta(key,value)`，每轮一条 `sync.v1.run.<递增序号>` 规范 JSON。序号在写锁内按整数递增，作为 run_id，禁止按墙钟或随机 ID 判先后。
+
+- 轮次记录选中/跳过及原因、尝试的通道和 ID、执行进度、请求统计、HTTP 摘要和安全失败。成功项以 batch_id 替代运行中标记，另记批次无法提供的执行统计（含 inserted、duplicates、conflicts、finished_at）。成功范围、版本、时间、总数、覆盖和成员从被引批次读取。不另存最后成功、聚合结果或目录副本。读取时核对批次存在、attempt_id、源、版本、结果和范围相符。无对应轮次的 import、fetch、collect 和 check 批次不能伪装成同步。
+- 准入后，按规范化库路径对相邻 `.sync.lock` 持有非阻塞独占 flock 至整轮结束，复用 [checks.locked](../src/affiliate_radar/checks.py) 的保留锁文件做法。符号链接解析到同一路径，已有多硬链接库拒绝写入。另一同步进程退出 3、零请求。只读 status 不取写锁，单个 SQLite 读事务返回同一已提交快照。
+- 首次写尝试前复用 store 的建库和迁移路径。无库时在临时库建立有效空 Schema 4 和首轮记录再原子发布。旧 0/2/3 或需重算的 4 先在写锁内备份，再迁移并登记轮次，失败回滚。该准备事务独立于采集，故首次网络失败可留下有效空库或已备份升级的库和失败记录。原有完整 4 仅增元数据，无 DDL、无额外迁移。禁止用公开 import 空批伪造初始化。
+- 所选项初始 PENDING。每源开始前短事务写 RUNNING 和新 attempt_id，网络等待不持 SQLite 写锁。响应整批验证后走 `ingest → save → write_db`。在现有 BEGIN IMMEDIATE 内增加仅供同步的提交前操作，在修订和计数得到后校验本次运行身份、权限并写入批次引用。观察、关系、有效修订、批次和引用同进同退。提交后才报告成功。不得先提交采集再补标成功，也不能用现有内存 _capture 代替持久写入。
+- 请求或验证失败不进业务写事务。写入失败先回滚，再短事务写 FAILED，既有成功不动。提交结果不明时先重读引用核对，禁止用失败覆盖已提交成功。库不可写或无法核实时停止剩余请求，返回 3，未能终结的轮次保持 INCOMPLETE。进程崩溃后只读不修复。下一次取得独占锁的同步先将无成功引用的 RUNNING 记 FAILED/interrupted、PENDING 记 NOT_STARTED，再登记新轮，禁止代发请求。NOT_STARTED 不造尝试，旧轮聚合以未完成选中项作失败。已有成功引用保持有效。记录只需用追加的新轮和当前轮内的状态更新，历史轮次不得再改写。
+- 状态随所指数据库备份和恢复。旧库无记录时不得从已有历史、文件时间或 check 的 last_seq 推断成功。check 的格式 1、规则指纹、数据库身份、pending 报告、游标和旧空目录兼容规则不变，sync 不读写这些文件。恢复须使用匹配的库和检查状态，沿用原身份检查，不自动清空游标。损坏或未知版本拒绝写入，保留备份和旧记录。

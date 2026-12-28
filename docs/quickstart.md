@@ -1,5 +1,7 @@
 # AffiliateRadar 0.2.0rc1 · 本地离线使用
 
+> 本页是 0.2.0rc1 离线候选包的教程（第 34 步记录，针对打包 zip 的 `radar` 命令）。v0.4 源码的首次使用入口与命令请先看[中文 README](../README.zh-CN.md) / [English README](../README.md)；本页的合成示例、预期输出和退出码对源码入口同样适用，只是把 `radar` 换成 `PYTHONPATH=src python3 -B -m affiliate_radar`。
+
 此候选包供 macOS Apple Silicon 和 CPython 3.11 使用。先确认系统已有 python3.11、venv、pip 和 SQLite 支持。解压后在包含 wheels、examples 和 SHA256SUMS 的目录打开终端。请用新的工作目录，避免与已有研究数据混用。
 
 ## 1. 校验并安装

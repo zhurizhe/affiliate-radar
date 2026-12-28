@@ -1,4 +1,6 @@
-# AffiliateRadar 开源版测试用例 v0.3
+# AffiliateRadar 开源版测试用例 v0.4
+
+第 39 步新增[同步用例 AC-49 至 AC-70](#同步用例-v04)。以下早期样本和编号保持不变。
 
 按[测试计划](test-plan.md)记录结果，行为依据[产品文档](product.md)和[需求规格](requirements.md)。[阶段 0 记录](phase-0/progress.md)只对应原研究和模拟。历次执行范围见 [M1 记录](progress.md)与 [M2 记录](progress-v03.md)。各例独立，除指定的来源输入、真实研究和变体外使用以下合成数据。
 
@@ -191,3 +193,63 @@
 - AC-08、AC-24、AC-25、AC-27 核查同一观察中相反的循环标志与条件原文，保留原始状态，严格查循环时转待核。无关查询、否定词和明确排除用作反例。核对比较、分组、统计和两种导出的提示。
 - AC-15 同时检查嵌套原始字段及条款文本中的凭据链接。带前导空白或文本前缀也须整批拒绝且不回显。
 - AC-28 按 2026-12-20 的范围决定保留真人对照未验证。只复查已有程序对照、原文与变化，不将未测项计入软件通过数。
+
+## 同步用例 v0.4
+
+2026-12-26 第 39 步冻结。下列为独立预期，执行状态见[开发日志](dev-journal-v0.4.md)，不代表新增接口已经存在。适用[同步契约](contract.md#同步契约-v04)和[测试计划](test-plan.md#v04-同步验收顺序)。
+
+### 固定输入
+
+AC-49 至 AC-68 除注明的旧库、授权原件与连续执行外，每例用独立空目录、同一路径 D、新进程、固定时钟和无外网的传输替身。AC-69、AC-70 须按真实权限和实际环境另验。每个变体重置为同一初态。命令省略 `PYTHONPATH=src python3 -m affiliate_radar --db D`。T1、T2、T3、T4 依次为 2026-01-10、11、12、13 日的 00:00:00Z，均为成功响应接收时点。身份和事件按完整 UTC 时刻比对。动态 ID 只断言非空、唯一和跨表一致，不固定随机串。
+
+- K 为 Klibon 全目录。HTTP 200，正文 total=1、limit=100、offset=0、programs=[A]。license.id 为 CC-BY-4.0，url 为 `https://creativecommons.org/licenses/by/4.0/`，attribution 为 `Klibon https://klibon.com/programs`。无缓存头。A 的 slug=A、name=Pine、url=`https://klibon.com/programs/A`、category=backup、cookie_days=30、updated_at=2026-01-08T10:00:00Z、terms=`15% one-time`，commission 为 type=percent、percent=15、recurring=false。
+- O 为 OpenAffiliate 全目录。HTTP 200，API-Version 为 1，Age 为 0，Cache-Control 为 `public, s-maxage=3600, stale-while-revalidate=86400`。正文 total=2、filters={}、programs=[A,U]。A 的 slug=A、name=Pine、url=`https://example.org/A`、signupUrl=`https://example.org/join/A`、category=backup、network=N1、tags=[backup]、status=active、statusNote=null、verified=true、createdAt=2025-12-01、updatedAt=2026-01-08、lastVerifiedAt=2026-01-07。commission 为 mode=percentage、value=30、rate=`30%`、type=one-time、conditions=`per sale`。cookieDays=0、approval=manual、payout.minimum=25、payout.currency=USD、restrictions=[]。
+- U 复制 O 的 A，改 slug=U、name=Elm、两链接尾部 A 改 U、verified=false、commission.value=80、rate=`80%`。删除 lastVerifiedAt、cookieDays、approval、payout。未列的可选字段缺省。O50 表示只改 A 的 value=50、rate=`50%`。K0、O0 只改 total=0、programs=[]。
+- 默认按现有台账，只启用 K。涉及 O 成功或请求的合成用例均在替身内单独授予合成来源读取、留存和本机研究权限，无分发权，不改变生产授权。K、O 单独执行各指显式选源。单页成功均为 1 次目录 GET、0 次详情，bytes 等于实际输入正文字节数。F 表示首个请求连接超时，1 次请求、0 字节、total=null、received=unique=0、stage=request。已启动后源失败的共同断言为整轮退出 3，失败源无新批次/观察/修订、无缺席结论、原成功不变。
+
+### 准入、请求与字段
+
+| 用例 | 需求 | 输入及步骤 | 固定输出与证据 |
+| --- | --- | --- | --- |
+| AC-49 | AR-24 | 无项目安装、无 PyYAML，在根目录运行模块帮助和 sync 帮助。分别通过源码入口和另一个已安装入口给未知来源、重复 --source、--status 与 --source 同传、缩写 --sta | 帮助 0，列出实际来源、范围与只读选项。四种错误均 2，stdout 为空，stderr 不回显输入。全部零请求且无库 |
+| AC-50 | AR-24 | D 不存在，离线查状态。再换有 import、collect 或旧 check 记录但无同步轮次的合法库，另试非本项目库 | 前两类均 0、mode=status、NEVER、run_id=null、selected=[]、K 和 O 的尝试/成功/stale 均 null。原查询仍可见旧行。非法库 3。文件清单与库摘要不变，无请求、无写锁 |
+| AC-51 | AR-25 | 默认 sync 收到 K 与 O。再无授权时单选 O、设置离线后选 K、无授权时默认同步。另在合成授权下单选 O | 默认 0、selected=[klibon, openaffiliate]、SUCCESS、K 与 O 各请求 1。三次拒绝均 2、零请求、原轮次不变。合成单选 0，只请求 O，K 为 NOT_SELECTED。历史授权及任何用户输入都不能改变运行时授权 |
+| AC-52 | AR-25 | O 首次成功后分别在下一轮入选后首请求前、429 等待时、收到成功正文后、写事务末撤权。另在下轮选源前撤权 | 已入选的四种变体均 FAILED/permission，实际请求依次 0、1、1、1，整源无新增。预先撤权单选退出 2，零新尝试。最后成功均仍指首次批次，status 报当前停用 |
+| AC-53 | AR-26 | K 复制成 101 个唯一 slug，按 100+1 返回。O 反转数组。分别注入 K 第二页 offset=0 或 101、漂移 total、提前空页、重复 slug、错误许可，O 缺/错版本头、缺 filters、非零 offset、total=3 仅两行、[A,A]、布尔 total | K 两次 URL 依次为契约首 URL 和加 &offset=100，三数均 101。O 只取无参数 URL，带版本头 1，三数均 2，成员顺序与原例一致。每个异常整源失败。O 两行短缺计 3/2/2，重复计 2/2/1。坏页不留首批 |
+| AC-54 | AR-26 | 两源各测 429 后成功，Retry-After 取 3、接收时刻后 5 秒的 HTTP 日期、缺失、60。另测 61、无效值、连续两次 429、302、304、500、超时、短正文、重复 JSON 键、8,000,001 字节。控制 K 的 total=10001，第一页 100 行 | 前四组各两次调用，至少等待 3、5、1、60 秒，最终仅一批。同源间隔均 ≥0.51 秒，打开超时 15 秒。连续限流请求 2 次，其余单次错误各 1 次，拒绝跳转和超长读取。按首个 total 判定超页数，1 次请求即整源失败 |
+| AC-55 | AR-26 | T1 收 O，Age=3599，T1+86399 秒与 T1+86400 秒查状态。独立改为 Age=3600、Age=0 但 Date 早 3601 秒、no-store、无缓存证据。K 多页仅末页陈旧 | 首批 FRESH，stale 依次 false、true，observed_at=T1，来源更新和核验日仍为 8 日、7 日。两种过期均 STALE/失败，no-store 不留存，无证据为 UNKNOWN 可成功，末页陈旧使首批一起回滚。status 从不重新抓取 |
+| AC-56 | AR-27 | K 原例、固定 USD 4700、JPY 4700、up to、on some products、循环 12 个月、明示 lifetime 各一次。另测全表无 commission/terms、两行中只有一行缺此对字段。原 collect 另取 A 详情，给 2300 EUR 最小单位门槛、审批、规则、产品，再改详情 slug | 依次为 15% 一次性、47 USD、4700 JPY、conditional、conditional 且循环 UNKNOWN、12 months、lifetime。全无为四字段 NOT_COVERED，混杂失败。目录无详情覆盖。原采集一页一详情共 2 请求，门槛 23 EUR，保留审批、规则和产品证据，错配整批回滚。详情不改 sync 成功 |
+| AC-57 | AR-27 | O 原例加无关新键、agentPrompt 和 logo。再给 U 未核但含 Cookie 90、核验日和金额。另给 A 非布尔 verified、非法日期、带凭据链接 | A 的证据为 api-v1 条目，官网和加入链接分开，30%、false、sale、Cookie 0、门槛 25 USD、restrictions UNKNOWN，三种来源日期各自保留。U 核验声明 false，报价 80 原证据可查，佣金、循环、Cookie、门槛均 UNKNOWN，不能凭日期升级。未知键不入库，不执行、不外连。三类非法输入均拒绝且诊断不含原文 |
+| AC-58 | AR-27 | 分别改 O 的 A 为 flat 15 USD、flat 缺币、tiered 10–30%、hybrid 10%+5 USD、unknown、percentage 上限 up to 30%、type=recurring 无期限、payout 缺币。另测 duration、conditions、methods 的同值别名、仅别名及相互矛盾 | 依次为 fixed 15 USD、UNKNOWN、tiered 原文、hybrid 原文、UNKNOWN、conditional 原文、循环 true 但期限 UNKNOWN、门槛 UNKNOWN。复合报价的单值阈值待核。别名相等只计一次，单独出现可回退，冲突整源失败 |
+| AC-59 | AR-27 | O 的 A 给 active 和非空状态说明，另测缺 status、非活动状态、目录 HTTP 404 场景。独立以原标准行导入带同刻出处的 CLOSED 两次 | active 有状态词、出处、时点和版本，备注独立。缺状态为 UNKNOWN，非活动目录拒绝。sync 没有详情调用，HTTP 404 失败。以上关闭事件均 0。原入口连续明确 CLOSED 只记一次关闭，不能用状态证据填佣金 |
+
+### 事务、状态与兼容
+
+**AC-60 · AR-28。** 合成双源均启用，每行从空 D 启动默认同步。每行请求顺序均为 K 再 O，各一次。成功批次的 inserted 分别为 K=1、O=2，duplicates=conflicts=0。失败项最后尝试为 FAILED。逐行在独立进程重读 status，除 mode 和查询时钟外与同步结果一致。
+
+| K / O 输入 | 聚合 / 退出 | 成功批次 / 观察 / 初见修订 | K / O 最后成功 |
+| --- | --- | --- | --- |
+| K / O | SUCCESS / 0 | 2 / 3 / 3 | T1 / T1 |
+| K / F | PARTIAL / 3 | 1 / 1 / 1 | T1 / null |
+| F / O | PARTIAL / 3 | 1 / 2 / 2 | null / T1 |
+| F / F | FAILED / 3 | 0 / 0 / 0 | null / null |
+
+延续第一行，T2 为 K/F，库累计 3 批、4 条观察，O 的最后尝试失败、成功仍 T1。T3 单选 O 成功，累计 4 批、6 条观察，新增条款事件 0。最近轮 SUCCESS，只选 O，K 仍成功于 T2。用另一空库查 status 为 NEVER。
+
+| 用例 | 需求 | 输入及步骤 | 固定输出与证据 |
+| --- | --- | --- | --- |
+| AC-61 | AR-28 | 分别单选 K0、O0 建首批。另连续给 O、F、O0、O0，逐轮查状态和历史 | 首个空批 SUCCESS/0，三数均 0、完整、无观察、absent_ids=null。连续四次 absent_ids 依次为 null、null、[openaffiliate-api:A, openaffiliate-api:U]、[]。第 3、4 次各推进成功，仍保留 2 条旧观察和初见，关闭 0 |
+| AC-62 | AR-28 | 双源时在 K 请求中启动同库第二进程和只读 status。另分别在 O 写观察后提交前注入异常、强制结束进程，或在 K 提交后 O 开始前、O 提交后输出前结束。重启查状态再启动新同步 | 竞争者退出 3、零请求，读者见 INCOMPLETE，K RUNNING、O PENDING。O 异常整源回滚，PARTIAL、仅 K 一批。崩溃在 O 提交前或 K 完成后时仅 K 成功且轮次 INCOMPLETE，只读不修复。下次持锁先将旧 O 分别记 FAILED/interrupted 或 NOT_STARTED，旧轮 PARTIAL。两源提交后即使无 stdout 仍是 SUCCESS，旧批次各一，不补发旧请求 |
+| AC-63 | AR-29 | AC-47 的 0/2/3/4 副本、已有 check 状态与 pending，先查状态再同步 K。另注入备份失败、迁移中断、损坏轮次记录或悬空批次引用，复测 AC-35a、AC-48 | 无记录时先见 NEVER。首次写后为 4/规则 5，仅需迁移或重算时先备份，可恢复原件。旧正文、历史修订和规则文件保留。重复同步不重复升级。备份或迁移失败退出 3，零请求，原库可读。损坏不可当 NEVER。sync 不改检查游标与 pending，旧空目录和报告恢复维持原预期 |
+| AC-64 | AR-29 | 先有合成历史行 openaffiliate:A，再同步 K、O。另以原 S02 授权目录验证历史 importer、错误版本与树变动。对 T1 原批次和关系精确重放，再于 T2 同值抓取。最后改 O 第二行 U 的已知商家或渠道。另改 K 同 slug 的计划 URL | 合成库含 klibon:A、openaffiliate:A、openaffiliate-api:A、openaffiliate-api:U 四个 ID。A 不跨源产生变化。原 importer 仍需核准 commit 和 350 文件树，改版或改树拒绝。O 原批重放 inserted=0、duplicates=2，关系及修订不增。T2 新批 inserted=2、条款变化 0。U 冲突整源回滚，第一行也不残留。K 错误接续拒绝，保留原身份 |
+
+### 离线研究、调度与交付
+
+| 用例 | 需求 | 输入及步骤 | 固定输出与证据 |
+| --- | --- | --- | --- |
+| AC-65 | AR-30 | AC-60 第一行后断网。执行产品旅程中的 search、stats、group、compare klibon:A openaffiliate-api:A、export-plans，再加 --status review 导出到另一个新文件 | search 的 match/review/exclude 各 1，分别 O:A、O:U、K:A。全库 total=3，backup 组 3，佣金和 Cookie 的 OBSERVED 均为 2/3。比较按输入顺序显示 15% 与 30% 及两出处。两份 CSV 各一条数据行，完整 ID 依次为 openaffiliate-api:A 和 openaffiliate-api:U，状态、时点、原因与查询一致。全程零请求 |
+| AC-66 | AR-30 | T1 双源 K/O、T2 K/O50、T3 K/O50。每轮用同一已保存 database 规则执行 check，规则为 fields=[commission]、direction=up、minimum=20、unit=percentage_point。查 history、events、signals 与 export-signals | 累计 6 批、9 条观察、3 条初见、1 条 field_changed、0 条关闭。仅 openaffiliate-api:A 于 T2 由 30 到 50，前后 event=sale、条件一致，delta 为字符串 20、direction=up、unit=percentage_point，含 T1、T2 证据。check 依次 BASELINE、1 个新增 MATCH、EMPTY_WINDOW，历史命中仍 1 行，阈值 21 为 0 行。T3 不增修订 |
+| AC-67 | AR-30 | O 的 A 单独对照。两端 conditions 为空且 30→50。另测两端 type=recurring 但缺期限、30→unknown→50、同刻 30 与 50 冲突。再测原 K 详情有门槛，下一轮列表不覆盖门槛 | 首组佣金变化 reason=event_unresolved，第二组 duration_unresolved。中期未知时两个相邻变化均不可比，不能直连。冲突保留两个版本。四组涨幅命中均 0，不能给数值差额。K 的门槛没有清空事件，原详情可追溯，最新整行筛选门槛待核 |
+| AC-68 | AR-31 | 在非交互环境、与仓无关的工作目录和最小 PATH 下，由绝对路径的 Python、PYTHONPATH、D 和日志位置运行每日一次的命令。先 K 成功，次日 F，再次 K 成功，另触发重叠运行 | 退出依次 0、3、0，日志按轮记录时刻、结果、错误与退出码，最后成功依次 T1、T1、T3。重叠者 3 且零请求。无规则状态改动、无常驻进程或自动安装。Linux cron 和 macOS launchd 的调用分别验证，未安装系统任务须明示 |
+| AC-69 | AR-32 | 在权限和网络都通过时，以独立真实库按默认双源、分别单源、重复双源、状态、筛选、比较、导出顺序执行。保存使用版本、UTC、请求数、字节、耗时、库大小和脱敏摘要 | 每源 total=当次实际数组长度=合法唯一 slug 数=inserted+duplicates。逐页范围、字段覆盖、来源和查询导出一致。成功均退出 0，无 N+1。规模不预设，不要求市场发生涨佣。缺权限时相应源零请求，缺网络时记录失败位置；权限齐备时按真实结果记录 |
+| AC-70 | AR-32 | macOS 和 Linux 分别用干净候选树，只按英中 README 从源码帮助开始，完成获准同步、状态、实际筛选与 CSV、再次观察和历史、断网查询、定时配置示例，再验故障与恢复。核对版本、相对链接及交付清单 | 正常条件下从已 clone 且 Python 3.11+ 可用到完成首次旅程和配置示例 ≤600 秒，不等待次日触发。另记故障恢复耗时。两语言命令和输出语义一致，平台各有独立证据。记录候选 SHA 或工作树摘要、原回归和新用例结果、未测项与回退方法。缺平台、权限或网络不能宣称通过，无未经授权的发布或数据打包 |

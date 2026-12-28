@@ -1,0 +1,15 @@
+# Daily AffiliateRadar sync for a user-installed cron timer. Not installed automatically.
+# Linux cron: add the two environment lines and the command line to `crontab -e`,
+# or copy the file to /etc/cron.d/affiliate-radar-sync and add a user name after
+# the five schedule fields. Replace every /ABSOLUTE/PATH value with a real
+# absolute path, and set RADAR_PYTHON to the absolute path of your Python 3.11+
+# interpreter (confirm with `command -v python3`; many systems have only
+# /usr/bin/python3, not /usr/bin/python3.11). cron runs non-interactively with
+# a minimal PATH.
+# The script keeps one log per run under RADAR_LOG_DIR and exits with the sync code.
+# Sync updates source observations only. Saved-rule checks use examples/check-cron.sh
+# as a separate timer; this entry never runs `check`.
+SHELL=/bin/sh
+PATH=/usr/bin:/bin
+# m  h  dom mon dow   command
+30 7 * * * RADAR_PYTHON=/usr/bin/python3 RADAR_SRC=/ABSOLUTE/PATH/affiliate-radar/src RADAR_DB=/ABSOLUTE/PATH/radar-data/radar.sqlite3 RADAR_LOG_DIR=/ABSOLUTE/PATH/radar-data/logs /ABSOLUTE/PATH/affiliate-radar/examples/sync-daily.sh

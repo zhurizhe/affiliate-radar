@@ -15,6 +15,14 @@ class Unavailable(Exception):
     """Safe external failure, with no remote payload."""
 
 
+class DirectoryFailure(Unavailable):
+    """Safe failure categories shared by complete-directory readers."""
+
+    def __init__(self, stage, code, offset=None):
+        self.failure = dict(stage=stage, code=code, offset=offset)
+        super().__init__(f"{stage}: {code}")
+
+
 @dataclass(frozen=True)
 class Grant:
     source: str
@@ -25,6 +33,10 @@ class Grant:
     expires: date | None = None
 
     def check(self, version, *, distribute=False):
+        self.check_rights(version, distribute=distribute)
+        require(not self.online or os.getenv("RADAR_OFFLINE") != "1", "offline mode")
+
+    def check_rights(self, version, *, distribute=False):
         require(self.version == version, "source version")
         needed = {"read", "retain"}
         if distribute:
@@ -32,16 +44,38 @@ class Grant:
         require(needed <= self.actions, "source action not permitted")
         if self.expires:
             require(datetime.now(timezone.utc).date() <= self.expires, "source permission expired")
-        require(not self.online or os.getenv("RADAR_OFFLINE") != "1", "offline mode")
 
 
 ACTIONS = frozenset({"read", "retain", "distribute"})
 ARCHIVE = Grant("openaffiliate", COMMIT, "CC-BY-SA-4.0", ACTIONS)
 FROZEN = Grant("klibon", LIST_SHA, "CC-BY-4.0", ACTIONS)
-LIVE = Grant("klibon", "v1", "CC-BY-4.0", ACTIONS, online=True)
+LIVE = Grant("klibon", "v1", "CC-BY-4.0", ACTIONS | {"research"}, online=True)
+# S03: About states the data can be used in your own product (attribution
+# appreciated, not required) and README states MIT. Local retention and research
+# only; the project never redistributes the data itself.
+LIVE_OPENAFFILIATE: Grant | None = Grant(
+    "openaffiliate-api", "api-v1", "MIT", frozenset({"read", "retain", "research"}), online=True)
 
 
-def ingest(db, grant, version, read, *, metadata=None, _capture=None):
+def check_online_grant(grant, source, version, *, status=False):
+    offline = os.getenv("RADAR_OFFLINE") == "1"
+    if offline and not status:
+        raise DirectoryFailure("permission", "offline")
+    if grant is None or not {"read", "retain", "research"} <= grant.actions:
+        raise DirectoryFailure("permission", "retain_unknown")
+    if grant.source != source or grant.version != version or not grant.online:
+        raise DirectoryFailure("permission", "grant_mismatch")
+    try:
+        if offline:
+            grant.check_rights(version)
+        else:
+            grant.check(version)
+    except Invalid:
+        raise DirectoryFailure("permission", "grant_denied") from None
+    return grant
+
+
+def ingest(db, grant, version, read, *, metadata=None, _capture=None, _before_commit=None):
     grant.check(version)
 
     def checked():
@@ -57,4 +91,4 @@ def ingest(db, grant, version, read, *, metadata=None, _capture=None):
     rows = batch(items) if items else []
     require(rows or metadata is not None, "empty input")
     grant.check(version)
-    return save(db, rows, batch=metadata, _capture=_capture)
+    return save(db, rows, batch=metadata, _capture=_capture, _before_commit=_before_commit)
