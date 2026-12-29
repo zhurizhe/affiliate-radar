@@ -1,5 +1,6 @@
 """OpenAffiliate REST v1 complete active directory, with separate source identity."""
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import re
 import sqlite3
 from uuid import uuid4
@@ -77,7 +78,7 @@ def optional_field(value, field):
     return validate_value(field, value)
 
 
-def offer(program):
+def offer_terms(program):
     original = program.get("commission")
     terms = known_object(original, ("mode", "value", "currency", "rate", "type", "duration", "conditions"),
                          "commission")
@@ -99,16 +100,49 @@ def offer(program):
     return terms if terms or original is not None else original
 
 
+def offer(program):
+    return offer_terms(program)
+
+
 SINGLE_PERCENT = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%?\s*$")
-SINGLE_AMOUNT = re.compile(r"^\s*(?:[$€£]\s*)?(\d+(?:\.\d+)?)(?:\s*[A-Z]{3})?\s*$")
+SINGLE_AMOUNT = re.compile(
+    r"^\s*(?:(?P<symbol>[$€£])\s*)?(?P<number>\d+(?:\.\d+)?)(?:\s*(?P<code>[A-Z]{3}))?\s*$")
+SYMBOL_CURRENCY = {"€": "EUR", "£": "GBP"}  # A bare dollar sign does not identify one currency.
+DOLLAR_CODES = frozenset(("USD", "CAD", "AUD", "NZD", "HKD", "SGD"))
 
 
-def single_value(mode, rate):
-    """A rate text must stay in an agreed single-value format to trust the structured value."""
+def single_value(mode, rate, value, currency):
+    """A rate text must match the structured value and any explicit currency in the agreed format."""
     if not text(rate):
         return True
-    pattern = SINGLE_PERCENT if mode == "percentage" else SINGLE_AMOUNT
-    return bool(pattern.fullmatch(rate))
+    if mode == "percentage":
+        match = SINGLE_PERCENT.fullmatch(rate)
+        if not match:
+            return False
+        try:
+            return Decimal(match.group(1)) == Decimal(str(value))
+        except InvalidOperation:
+            return False
+    match = SINGLE_AMOUNT.fullmatch(rate)
+    if not match:
+        return False
+    try:
+        if Decimal(match.group("number")) != Decimal(str(value)):
+            return False
+    except InvalidOperation:
+        return False
+    code, symbol = match.group("code"), match.group("symbol")
+    hinted = SYMBOL_CURRENCY.get(symbol) if symbol else None
+    if code is not None:
+        if code != currency or hinted is not None and hinted != code:
+            return False
+        # A dollar sign only corroborates the agreed compatible currency set.
+        return symbol != "$" or code in DOLLAR_CODES
+    if symbol == "$":
+        return currency in DOLLAR_CODES
+    if hinted is not None:
+        return hinted == currency
+    return True
 
 
 def normalize_fee(offer):
@@ -125,11 +159,41 @@ def normalize_fee(offer):
         text(term) and CONDITIONAL.search(term) for term in terms
     ):
         return dict(mode="conditional", rate=rate) if text(rate) else None
-    if not single_value(mode, rate):
+    if not single_value(mode, rate, value, currency_code):
         return dict(mode="conditional", rate=rate) if text(rate) else None
     if mode == "percentage":
         return dict(mode="percent", amount=value)
     return dict(mode="fixed", amount=value, currency=currency_code)
+
+
+def reinterpret(observation):
+    """Recompute commission from stored raw evidence under current mapping; no stored body rewrite."""
+    if observation.get("version") != VERSION:
+        return {}
+    stored = observation.get("commission")
+    if not (isinstance(stored, dict) and stored.get("state") == "OBSERVED"):
+        return {}
+    raw = observation.get("raw")
+    if not isinstance(raw, dict):
+        return {}
+    verified = observation.get("verified")
+    if not (isinstance(verified, dict) and verified.get("state") == "OBSERVED" and verified.get("value") is True):
+        return {}
+    if "commission" not in raw:
+        return {}
+    offer = raw.get("commission")
+    # Without a recognizable stored offer structure there is no raw evidence to re-parse;
+    # keep the imported canonical field as the standard import contract requires.
+    if not isinstance(offer, dict) or not any(name in offer for name in
+            ("mode", "value", "currency", "rate", "type", "duration", "conditions")):
+        return {}
+    try:
+        validated = offer_terms({"commission": offer})
+    except Invalid:
+        # Recognizable structure with illegal values cannot yield a definite amount.
+        return {"commission": {"state": "UNKNOWN"}}
+    fee = normalize_fee(validated)
+    return {"commission": {"state": "OBSERVED", "value": fee} if fee else {"state": "UNKNOWN"}}
 
 
 def payment(program):

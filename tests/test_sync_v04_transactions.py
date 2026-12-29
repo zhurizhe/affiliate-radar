@@ -224,7 +224,7 @@ class Compatibility(SyncCase):
                 s.never(s.status())
                 result, trace = s.sync(f.K, wire=[f.k(f.K_A)], at=f.T2)
                 s.success(result, f.K, [f.K_ID], f.T2, trace=trace)
-                self.assertEqual(s.schema(), ([(4,)], [("5",)]))
+                upgraded_schema = s.schema()
                 self.assertEqual(rows(s.db, "SELECT * FROM observations WHERE id='demo:A'"), old_rows)
                 self.assertEqual([(e["plan_id"], e["observed_at"]) for e in s.events("--id", "demo:A")], [("demo:A", f.T1)])
                 backups = list(s.work.glob("D.v*.backup*"))
@@ -234,6 +234,62 @@ class Compatibility(SyncCase):
                     self.assertEqual(rows(backups[0], "SELECT * FROM observations"), old_rows)
                 s.sync(f.K, wire=[f.k(f.K_A)], at=f.T3)
                 self.assertEqual(list(s.work.glob("D.v*.backup*")), backups)
+                self.assertEqual(upgraded_schema, ([(4,)], [(f.TARGET_RULE,)]))
+
+    def test_ac71a_upgrade_does_not_report_mapping_only_commission_change(self):
+        s = self.scenario()
+        quote = dict(f.O_A["commission"], value=50, rate="50% then 20%")
+        # Observation body written by the step-52 mapping: trusted value 50 as a single percent rate.
+        s.import_rows(f.full_row(f.T1, source="openaffiliate-api", source_url=f.O_URL + "/A", version="api-v1",
+                                 channel="N1", conditions="per sale", event="sale", recurring=False, verified=True,
+                                 commission={"mode": "percent", "amount": 50}, raw={"commission": quote}))
+        with closing(sqlite3.connect(s.db)) as conn, conn:
+            conn.execute("UPDATE schema_meta SET value='5' WHERE key='revision_rule'")
+        spec = s.input("rule-source.json", f.UP_RULE)
+        rule, state = s.work / "rule.json", s.work / "state.json"
+        s.cli("rule-save", "--name", "watch", "--revision", "1", "--input", spec, "--output", rule, offline=True)
+        prefix = ("check", "--rule", rule, "--state", state, "--output")
+        self.assertEqual(s.cli(*prefix, s.work / "baseline.json", offline=True, at=f.T1)["outcome"], "BASELINE")
+        upgraded_schema = s.schema()
+        s.sync(f.O, at=f.T2, grant="synthetic", wire=[f.o(dict(f.O_A, commission=quote))])
+        self.assertEqual([event for event in s.events("--id", f.O_ID) if event["field"] == "commission"], [])
+        after = s.cli(*prefix, s.work / "next.json", offline=True, at=f.T2)
+        self.assertEqual([row for row in after["new_events"] if row["event"]["field"] == "commission"], [])
+        self.assertEqual(after["historical_revisions"], [])
+        self.assertNotEqual(after["outcome"], "MATCH")
+        self.assertEqual(upgraded_schema, ([(4,)], [(f.TARGET_RULE,)]))
+
+    def test_ac71b_upgrade_moves_historical_quote_changes_into_first_baseline(self):
+        s = self.scenario()
+
+        def quote(value):
+            return dict(f.O_U, commission=dict(f.O_U["commission"], value=value, rate=f"{value}%"))
+
+        for at, value in ((f.T1, 80), (f.T2, 70)):
+            s.sync(f.O, at=at, grant="synthetic", wire=[f.o(quote(value))])
+        with closing(sqlite3.connect(s.db)) as conn, conn:
+            conn.execute("DELETE FROM signal_revisions WHERE content LIKE '%\"field\":\"quote\"%'")
+            count = conn.execute("SELECT count(*) FROM signal_revisions").fetchone()[0]
+            conn.execute("UPDATE schema_meta SET value='5' WHERE key='revision_rule'")
+            conn.execute("UPDATE schema_meta SET value=? WHERE key='revision_count'", (str(count),))
+        # The historical quote change is still readable before upgrading.
+        self.assertIn("quote", [event["field"] for event in s.events("--id", f.U_ID)])
+        spec = s.input("quote-rule.json", {"collection": {"kind": "database"},
+                                            "rules": {"event_types": ["field_changed"], "fields": ["quote"]}})
+        rule, state = s.work / "saved-quote-rule.json", s.work / "quote-state.json"
+        s.cli("rule-save", "--name", "quotes", "--revision", "1", "--input", spec, "--output", rule, offline=True)
+        prefix = ("check", "--rule", rule, "--state", state, "--output")
+        first = s.cli(*prefix, s.work / "first.json", offline=True, at=f.T2)
+        self.assertEqual(first["outcome"], "BASELINE")
+        quote_rows = [row for row in first["baseline"] if row["event"]["field"] == "quote"]
+        self.assertEqual(len(quote_rows), 1)
+        self.assertTrue(quote_rows[0]["historical"])
+        upgraded_schema = s.schema()
+        s.sync(f.O, at=f.T3, grant="synthetic", wire=[f.o(quote(70))])
+        second = s.cli(*prefix, s.work / "second.json", offline=True, at=f.T3)
+        self.assertEqual((second["outcome"], second["new_events"], second["historical_revisions"]),
+                         ("EMPTY_WINDOW", [], []))
+        self.assertEqual(upgraded_schema, ([(4,)], [(f.TARGET_RULE,)]))
 
     def test_ac63_backup_and_migration_failure_refuse_before_first_request(self):
         for point in ("backup", "migrate"):

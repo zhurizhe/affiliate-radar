@@ -110,10 +110,10 @@ RADAR_LOG_DIR=/ABSOLUTE/PATH/radar-data/logs \
 
 ## 范围与状态
 
-- **本地候选 0.2.0rc1，尚未发布。** 源码使用 [Schema 4](docs/schema-4.md) 与修订规则 5。v0.4 是工作计划版本号，包版本未变。
+- **本地候选 0.2.0rc1，尚未发布。** 源码使用 [Schema 4](docs/schema-4.md) 与修订规则 7。v0.4 是工作计划版本号，包版本未变。
 - 支持：macOS 与 Linux，Python 3.11+，本地 SQLite，定时示例使用 POSIX shell。不承诺原生 Windows，不提供后台服务、游标增量同步或云同步。
 - 双源真实数据验收（AC-69）已于 2026-12-28 UTC 在独立新库对两个真实目录执行：默认双源、各自单源、重复双源、状态、筛选、比较、导出均退出 0，逐源计数一致。见[权限台账](docs/phase-0/sources.md)与[开发日志](docs/dev-journal-v0.4.md)。
-- 设计与证据：[需求规格](docs/requirements.md)、[产品流程](docs/product.md)、[同步契约](docs/contract.md)、[测试计划](docs/test-plan.md)、[测试用例](docs/test-cases.md)、[v0.4 交接](docs/handoff-v0.4.md)。
+- 设计与证据：[需求规格](docs/requirements.md)、[产品流程](docs/product.md)、[同步契约](docs/contract.md)、[测试计划](docs/test-plan.md)、[测试用例](docs/test-cases.md)、[v0.4 交接（第 64 步）](docs/handoff-v0.4-step64.md)。
 
 本工具不是共享的生产级联盟数据库、付费情报源或个人投资组合。它不会替你申请项目、产生销售、发布推广或管理付款。公开可访问不等于允许抓取或再分发；启用来源前请阅读[来源与许可说明](docs/notices.md)。
 

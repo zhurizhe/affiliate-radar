@@ -285,6 +285,11 @@ def signal_reasons_text(reasons):
 def event_side_text(field, point):
     if not point or "value" not in point:
         return ""
+    if field == "quote" and point.get("evidence_by_key"):
+        box = point["value"]
+        value = dict(box["value"]) if box.get("state") == "OBSERVED" else dict(box)
+        value["_evidence_by_key"] = point["evidence_by_key"]
+        return canonical(value)
     return point_text(field or "program_status", point["value"])
 
 

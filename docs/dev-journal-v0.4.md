@@ -822,3 +822,98 @@ OpenAffiliate 当前 API 持久留存许可仍为 `UNKNOWN`，台账 `retain_unk
 ### 候选树清单摘要
 
 清单算法同前：按路径排序，每行 `sha256  路径`，对整份清单求 SHA-256。清单范围：`git ls-files` 的 150 个跟踪文件加未跟踪的 `docs/handoff-v0.4-step52.md`，排除本日志（会继续增长）后共 150 个文件。清单 SHA-256：`446b96e5dc955ae0b3c50464f0bd662ae49501fdd08ca8d6ea02f6321a087853`。新增的 `docs/handoff-v0.4-step58.md` 不在清单内。
+
+## 第 59 步 · 复核缺陷修复与规则 6 迁移（2026-12-28）
+
+**PASS。** 复核提出的 4 项 P1 与 2 项 P2 缺陷均已修复并补回归测试。全量离线回归 **347/347 PASS**（unittest 177.294 秒），旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。改动未提交、未推送。
+
+| 问题 | 修复 | 回归 |
+| --- | --- | --- |
+| 报价变化漏报（同时分类变化） | `events.derive` 只在本期 `commission`/`payout`/`restrictions` 规范字段也变化时抑制 `quote` 事件；无关字段变化不再吞掉并永久跳过原文变化 | AC-67d：未核报价 80%→70% 与分类同时变化，两条事件均可查 |
+| 采集范围变化误报（Klibon 详情→列表） | `quote_box` 仅取实际覆盖且非空的报价键；`quote_differs` 只比较双方共同覆盖的键，覆盖缩小或恢复不当作变化 | AC-67f：详情含门槛与限制，切回列表后无 `payout`/`restrictions`/`quote` 事件 |
+| 冲突数据参与数值计算 | `single_value` 要求原文单值数值与结构化 `value` 一致，不一致降为 `conditional` 保留原文；同一时点 `quote` 冲突（`CONFLICT`）阻断后续 `commission`/`payout` 数值计算，原因 `quote_conflict` | AC-58b：原文 30%、value=50 待核不命中 50% 筛选与 +20 个百分点；AC-67e：同刻 `30%`/`30` 冲突后 30%→50% 不计算 |
+| 升级产生虚假佣金变化 | `source_signature` 对数值字段比较原始来源事实（`raw.commission`/`raw.payout` 与 conditions 规范值）；原始报价相同而仅因映射规则版本不同导致规范值不同的，不生成变化事件 | AC-71a：规则 5 旧库升级后重采相同多档报价，无 `commission` 变化，规则不转 MATCH |
+| Klibon 否定句仍判终身 | 取消否定词正则；无 `duration_months` 时仅接受 `N% lifetime` 这一明确约定格式，其余保留原文并让期限为 UNKNOWN | AC-56b：`not a lifetime commission` 与 `lifetime commissions are not available` 均 UNKNOWN 且保留 terms |
+| 历史报价变化未迁移 | `store.RULE_VERSION` 由 `"5"` 升至 `"6"`，规则 5 旧库首次升级时重算全部修订，历史 `quote` 变化进入修订日志并成为监测规则初始基线 | AC-71b：旧库升级后首次检查基线包含历史 `quote` 事件，下一次相同采集无历史修订提醒 |
+
+定向验证：`PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest -v` 加 6 个新增测试方法与相关既有用例全部通过；`tests.test_openaffiliate_api` 原有精确小数样例改为让 `rate` 文本与结构化 `value` 一致，以符合新的一致性约束。文档同步：`contract-v2.md`、`contract.md`、`schema-4.md`、`test-cases.md`、`README.zh-CN.md`（规则 6）。
+
+候选包：`../local-builds/step59/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip`，SHA-256 `abe8a1d076ab1c45aab0bac681245bfd9e7caa13e7a93c5600ea9e0b2e9cf8fb`，299,755 字节；全新 venv 离线安装成功，`radar --help` 正常，安装模块 `store.RULE_VERSION == "6"` 且包含 `events.quote_point`。版本仍为 `0.2.0rc1`，未发布。
+
+## 第 60 步 · 报价监测与历史比较实现（2026-12-28）
+
+**PASS。** 按[报价监测与历史比较](contract-v2.md#报价监测与历史比较)实现按键覆盖、逐项去重、证据保留、来源变化过滤和历史数值复核，修订规则升至 **7**。新增 11 个 AC-72 至 AC-76 用例在实现后全部通过；全量离线回归 **358/358 PASS**（unittest 175.319 秒），旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。
+
+| 问题 | 实现 | 验证 |
+| --- | --- | --- |
+| 币种冲突仍参与计算 | `openaffiliate_api.single_value` 同时核对单值数值与明示币种：三位代码须等于结构化 `currency`，`€`/`£` 分别核对 EUR/GBP，裸 `$` 不补造币种；矛盾时保留原文降为 `conditional` | AC-72：`50 EUR`、`€50`、`£50` 对结构化 USD 均待核不可比；`€10`→`50.00 EUR` 正常 +40 EUR |
+| 升级兼容逻辑误吞真实变化 | 删除按单个 raw 键的签名过滤，改为按当前来源规则从原始事实重算两端；门槛同时核对 `raw.payout` 与 `raw.payout_currency`，OpenAffiliate 核对核验状态、报价及条件 | AC-73：23 EUR→23 USD 保留 `payout` 变化 `currency_changed`；核验撤回/恢复逐字段产生 OBSERVED↔UNKNOWN，原因 `unknown` |
+| 旧版错误解析数据仍参与计算 | `openaffiliate_api.reinterpret` 按当前规则重算已核记录的佣金；`klibon.reinterpret` 按当前期限规则重算期限；只读查询与比较在内存使用复核值，不改写旧正文 | AC-74：旧 `50% then 20%` 存作 50% 时，接续同原文无变化，接续 70% 为 `composite_rate` 不可比；旧单值 50%→70% 仍 +20 个百分点；规则 6 库升级补回缺失门槛事件且正文/旧日志不变 |
+| 多报价字段同时变化漏报 | `quote` 逐键比较与逐项去重：规范事件只解释同一差异；payout 仅金额/币种可由 `payout` 事件解释，条件、支付方式等仍进入 `quote`；剩余差异合成一条 `field_changed/quote`，只列待核键并保留各自证据与时间 | AC-75：佣金 30%→50% 与门槛条件 `US only`→`EU only` 同时变化，两条事件均可查且导出 1 条；门槛金额与支付方式同时变化时分别报 +10 USD 与支付方式原文变化 |
+| 未核报价清空后无法追踪 | `quote_states` 按键合成同刻版本；覆盖且显式 `null` 保留空值并更新基线，值→空、空→值各一次，空→空不报；缺失原文键与未覆盖列表字段跳过并保留上次证据 | AC-76：80%→null→null→70% 仅 T1→T2、T3→T4 两条原文事件；80%→无原文键→70% 仅 T1→T3 一条 |
+
+迁移：`store.RULE_VERSION` 由 `"6"` 升至 `"7"`，规则 6 库首次升级备份并重算存量计划，仅为结论变化追加历史修订；`AC-63`、`AC-71a/b` 版本断言统一引用 `TARGET_RULE = "7"`。文档同步 `contract-v2.md`、`contract.md`、`schema-4.md`、`product.md`、`requirements.md`、`test-cases.md`、`test-plan.md`、`README.zh-CN.md`。
+
+候选包：`../local-builds/step60/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip`，SHA-256 `93f075a78a150ae04937cd9e1dc8e5d075f432160040a0a48a6b044e4eb1841d`，275,938 字节；全新 venv 离线安装核验通过（`store.RULE_VERSION == "7"`，三个模块含 `reinterpret`）。版本仍为 `0.2.0rc1`，未发布。
+
+## 第 61 步 · 报价证据与冲突判定实现（2026-12-29）
+
+**PASS。** 按[第 61 步证据与冲突判定](contract-v2.md#第-61-步证据与冲突判定)修复五类缺陷。新增 13 个方法（AC-77 至 AC-81）在实现前复现 16 处断言失败，实现后全部通过；定向复测 **45/45 PASS**（32.195 秒），全量离线回归 **371/371 PASS**（162.296 秒），旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。规则号保持 7，未迁移数据。
+
+| 问题 | 实现 | 验证 |
+| --- | --- | --- |
+| 历史重算错误提升证据可信度 | `openaffiliate_api.reinterpret` 仅对 `api-v1` 且存储佣金状态为 OBSERVED 的记录复核；`klibon.reinterpret` 仅对 `v1` 或冻结快照且存储期限为 OBSERVED 的记录复核。ESTIMATED、UNKNOWN、NA 保留原状态与证据 | AC-77：已核验来源下三段状态均不误命中，保存规则报 INCOMPARABLE，Klibon 未知期限不被 raw 月数补齐，缺版本/自定义版本按标准导入算 +15 个百分点 |
+| `$` 与 EUR 冲突仍参与计算 | `single_value` 对 `$` 只做兼容性核对（USD、CAD、AUD、NZD、HKD、SGD），不补造币种；文本代码与结构化代码须同时相容，矛盾降为 `conditional` 并保留原文 | AC-78：`$50`、`$50 EUR` 对 EUR 均待核不可比，六种兼容币种正常比较，缺币种保持 UNKNOWN，旧 `$10` EUR 记录不再成为 +40 EUR 基线 |
+| 条件变化掩盖独立报价变化 | `quote_explained` 按来源逐项比较原文子键，每个变化子键须由对应规范字段变化完整解释；条件只解释条件，不消除 `rate` 的独立改动 | AC-79：未知模式 `Invite only`→`Contact partner` 同期改条件时 `quote` 与条件事件均可查，仅改条件不重复报原文 |
+| 无关字段冲突阻断数值比较 | `derive` 按 `QUOTE_CONFLICTS` 逐字段隔离冲突：`raw.commission` 只阻断佣金、`raw.payout` 只阻断门槛、`raw.restrictions` 不阻断数值；上一时点冲突仅阻断相邻比较 | AC-80：限制冲突不阻断佣金与门槛，支付方式冲突只阻断门槛，佣金原文冲突只阻断佣金，T3→T4 正常恢复 |
+| 多字段历史证据时间标注错误 | `quote_side` 按各键实际时点与证据分组：共用同一组时保留原格式，出处不同时 `observed_at` 为 null 并增加 `evidence_by_key`；CSV 在对应侧 JSON 增加 `_evidence_by_key`，原键值不变 | AC-81：混合旧值佣金引用 T2、门槛引用 T1，公共旧时间为空，JSON 与 CSV 一致；同一时点仍沿用原格式 |
+
+文档同步 `test-plan.md`、`test-cases.md`、`product.md`、`requirements.md`。候选包：`../local-builds/step61/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip`，SHA-256 `2e8be4fa7430573971ecd8d48da07219e298cbb8bc0c6007b20779cfbe009cd4`，276,537 字节；全新 venv 离线安装核验通过（`store.RULE_VERSION == "7"`，模块含兼容币种表与逐项去重）。版本仍为 `0.2.0rc1`，未发布。
+
+## 第 62 步 · 第 61 步复核缺陷修复（2026-12-29）
+
+**PASS。** 复核指出五类问题在边界输入下仍可复现。本轮补充修复并新增 7 个回归方法，`tests/test_quote_evidence.py` 共 20 个方法全部通过；相关模块定向 **116/116 PASS**（38.530 秒，1 个既有跳过），全量离线 **378/378 PASS**（171.627 秒），旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。规则号保持 7，未迁移数据。
+
+| 问题 | 补充修复 | 回归 |
+| --- | --- | --- |
+| 历史重算错误提升证据可信度 | `openaffiliate_api.reinterpret` / `klibon.reinterpret` 仅在原文结构可识别时复核，原始结构不可识别或仅含无关键时保留导入的规范字段与状态；`events.reference` 的证据 `field_evidence` 使用内存复核后的有效字段盒；`current.effective_row` 使 `search`、`stats`、`compare` 等最新视图与 `events`/`signals` 使用同一复核结论 | AC-77 补充：不可识别原文保留 OBSERVED 并正常计算 +20 个百分点；旧多档记录事件证据报告 conditional |
+| `$50` 与 EUR 冲突仍参与计算 | 同上，`current()` 在最新视图应用复核，历史 `$10` EUR 与旧多档报价在 `search` 中归入待核，不再命中固定额/百分比筛选 | AC-78 补充：旧 `$10` EUR 搜索为 review，接续 `€50` 后为 match；旧 `50% then 20%` 搜索为 review |
+| 条件变化导致独立报价变化漏报 | `quote_explained` 逐项核对变化的原文子键是否被**后值**规范字段完整呈现：OpenAffiliate 按 `single_value`/金额/币种核对，Klibon 按 percent/fixed 金额与币种核对，payout 按金额/币种核对；条件变化使规范值降为 conditional 时不再掩盖被隐藏的原文变化；状态变为 ESTIMATED/UNKNOWN/NA 的佣金事件仍保留原有去重 | AC-79 补充：Klibon 部分产品条款与 percent 同变仍报 quote；OpenAffiliate `value` 变化被 conditional 隐藏时仍报 quote |
+| 无关字段冲突阻断正常数值比较 | 沿用逐字段冲突隔离；新增回归确认冲突侧合并引用不影响其他字段恢复与导出 | AC-80 原 2 个方法及定向回归保持通过 |
+| 多字段历史证据时间标注错误 | `quote_side` 冲突分支合并各键值到每个版本，不再拆散同一版本；`tables.event_side_text` 对含 `evidence_by_key` 的冲突侧同样在 CSV JSON 中输出 `_evidence_by_key` | AC-81 补充：冲突侧混合时点 `observed_at=null`，JSON/CSV 逐键证据一致 |
+
+文档同步 `test-cases.md`、`test-plan.md`。候选包：`../local-builds/step62/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip`，SHA-256 `21476d3fe86f509395ba21904e2eb7b938e12d5cb1b39326c4c0cd14bd095938`，277,631 字节；全新 venv 离线安装核验通过（`store.RULE_VERSION == "7"`，`radar --help` 正常，包含 `effective_box` 与更新后的 `quote_side`）。改动未提交、未推送。
+
+## 第 63 步 · 验收反例补修（2026-12-29）
+
+**PASS。** 第 62 步验收指出 3 类残余反例：历史数值型费率 `value=70、rate=50` 重算误命中 +40 个百分点、非法数值触发异常；条件报价恢复普通报价时原始金额 50→30 漏报 `quote`；同刻两条真实报价被交叉组合成四个版本。本轮修复并补充 4 个回归方法，`tests/test_quote_evidence.py` 共 24 个方法全部通过；相关模块定向 **120/120 PASS**（51.199 秒，1 个既有跳过），全量离线 **382/382 PASS**（211.490 秒），旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`。规则号保持 7，未迁移数据。
+
+| 问题 | 修复 | 回归 |
+| --- | --- | --- |
+| AC-77 历史重算与新采校验不一致 | `openaffiliate_api` 抽出 `offer_terms` 共用校验与费率数值文本化；`reinterpret` 对可识别结构走同一校验，数值型费率按文本核对单值，非法数值降为 `UNKNOWN` 且不抛异常；不可识别原文仍保留导入状态 | AC-77 补充：历史 `value=70、rate=50` 判 `composite_rate` 不可比，涨幅筛选零命中；四类非法数值均无异常且不可用 |
+| AC-79 原文去重只核对后值 | `events.quote_explained` 对 `value`/`rate`/`currency`/`percent`/`amount` 及 payout 金额币种同时核对前后值的规范呈现；条件报价恢复普通报价时保留两端原始金额 | AC-79 补充：`up to $50`→`$30` 产生 `quote`，前后原始金额 50 与 30 均保留 |
+| AC-81 冲突版本被交叉组合 | `quote_states` 记录各键的逐版本原文映射 `by_version`；`quote_side` 冲突分支按实际观察版本组装，不再做跨键笛卡尔积 | AC-81 补充：两条真实报价保留两个真实版本组合，JSON 与 CSV 一致 |
+
+文档同步 `test-cases.md`、`test-plan.md`。候选包：`../local-builds/step63/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip`，SHA-256 `9353d5419293a48700ed2f0497d8bdae0d102410139cb4debf08183f78bf0149`，277,949 字节；全新 venv 离线安装核验通过（`store.RULE_VERSION == "7"`，`radar --help` 正常）。改动未提交、未推送。
+
+### 第 61 步遗留问题关闭（2026-12-29）
+
+**复验通过，按用户确认关闭 AC-77 至 AC-81 的遗留问题。** AC-78、AC-80 已在上轮通过。第 63 步复验确认，AC-77 的矛盾费率不再误报涨幅，非法数值归为 UNKNOWN。AC-79 正向和反向变化均保留未被规范字段表达的原始金额。AC-81 在两种导入顺序下均只输出实际观察到的两组报价，JSON 和 CSV 一致。
+
+新增 4 个回归方法在第 62 步候选包上全部失败，在第 63 步候选包上全部通过。另跑 13 个相关模块，190/190 通过，无跳过，旧库原件摘要不变。候选包 24 个 Python 模块与工作树源码逐字节一致。382/382 为上文开发自测记录，复验未重跑全量。此次关闭仅覆盖上述缺陷，跨时点真实样本评估和发布另行处理。
+
+## 第 64 步 · 真实多期样本监测评估（2026-12-29）
+
+**PASS（私有工作区真实样本评估，无代码改动）**。按第 60 步交接完成第 59 步路线图中的真实多期样本价值验证。真实样本、逐计划对照与商业判断留在仓外私有工作区；本节只保留可公开汇总。
+
+| 项目 | 实际记录 |
+| --- | --- |
+| UTC | 2026-12-29T01:22Z 至 01:35Z 左右（含真实同步、同日重跑与全量回归） |
+| 样本时点 | Klibon 三个时点：2026-12-19 冻结快照（65）、2026-12-25 已存快照（67）、2026-12-29 实时目录（69）；OpenAffiliate API 两个时点：2026-12-25 已存快照（1,671）、2026-12-29 实时目录（1,685）。共 1,755 个去重计划、5,311 条观察、1,802 个可对比计划-时点对 |
+| 方法 | 2026-12-25 快照经产品转换与持久化路径按原时点写入；2026-12-29 用 CLI `sync` 实时双源同步（每源 1 请求，48,902 / 4,530,406 字节）。另存当日原始响应，人工按原文逐字段列出变化后与 `events`、`signals`、`history`、CSV 对照；同日再次 `sync` 核对重复提示 |
+| 结果 | 真实监测字段变化 7 个计划-时点实例（6 个计划），产品输出 18 条 `field_changed`（conditions 7、commission 5、duration 2、recurring 2、cookie_days 1、quote 1）；漏报 0、误报 0；新增 19 个计划均在首次出现时点生成 `first_observed`；同日重跑新增 0 条变化事件、0 条修订 |
+| 待核与复核 | 数值规则 `commission up ≥20pp`：match 0、incomparable 5 事件 / 4 个计划（计费事件未明 2、复合费率 3）；13 条文本类事件按设计无数值方向。人工原文对照归类约 3.5 分钟；全库 `events`/`signals` 单次查询约 25 秒，单计划历史 3.4 秒 |
+| 结论与建议 | **继续使用监测**。真实变化全部可查、无误报、重跑不重复提示；Klibon 无明确计费事件导致数值规则不可比属既定契约，变化通过字段与原文事件人工复核。OpenAffiliate 两时点间既有计划无变更，只能验证采集、留存、新增与无误报，其真实变更检出留待更长时点窗。本轮不修改业务代码或新增测试 |
+| 验收 | 全量离线回归 **382/382 PASS**（191.651 秒，退出 0），旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb5863c80f2645f61d267797fd64825db4b984036e9e484dbda8185013c9`；`git diff --check` 通过；`PRAGMA integrity_check=ok`、外键为空。候选包沿用第 63 步，源码未变 |
+
+**可公开摘要。** 在三个真实时间点上评估监测：真实字段变化 7 个实例全部检出，无漏报、无误报，同日重跑无重复提示；数值规则因来源缺少明确计费事件按契约归为不可比。真实资料与商业结论留在私有工作区。

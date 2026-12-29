@@ -114,14 +114,18 @@
 | 范围 | 固定映射与覆盖 |
 | --- | --- |
 | S01 | 保持 `klibon:slug`、v1、channel=Klibon，name→merchant，url→source_url，website、join_url→signup_url、category、cookie_days、updated_at 为列表字段。旧 Klibon 计划接续须同 slug、同计划 URL、商家与已知渠道/市场相容。已知冲突整源回滚，不按名称猜测改名 |
-| S01 佣金 | 按现有 convert，commission.type=percent 取 percent 百分点，fixed 取 amount 最小货币单位，按 major 支持的币种换算。terms→conditions，recurring 取布尔，duration_months→“N months”，无月份且明示 lifetime 才取终身。以 up to 开头或含 on some products 的保留 conditional 和原文，部分产品的循环为 UNKNOWN。不用 earnings_per_sale 代替费率。无明确计费事件，不推断 event |
+| S01 佣金 | 按现有 convert，commission.type=percent 取 percent 百分点，fixed 取 amount 最小货币单位，按 major 支持的币种换算。terms→conditions，recurring 取布尔，duration_months→“N months”，无月份时仅接受 `N% lifetime` 这一明确约定格式才取终身，其余提及 lifetime 的句子保留原文并将期限留为 UNKNOWN。以 up to 开头或含 on some products 的保留 conditional 和原文，部分产品的循环为 UNKNOWN。不用 earnings_per_sale 代替费率。无明确计费事件，不推断 event |
 | S01 覆盖 | 列表全有 commission 与 terms 时另覆盖 commission、recurring、duration、conditions。全无时这四项 NOT_COVERED，混杂拒绝。详情另走原命令，名单验证成功后按详情声明覆盖 approval、refund、payout、restrictions，具体产品佣金仅留许可范围内证据。同步的 detail_coverage.ids 和 field_coverage.detail 均为空，不宣称完成详情 |
 | S03 | 通道 openaffiliate，Grant.source、批次和行的 source 均为 `openaffiliate-api`，source_id=slug，版本 api-v1。name→merchant，证据 source_url 为 `https://openaffiliate.dev/api/programs/{slug}`（定位条目，不代表取过详情）。url→website，signupUrl→signup_url，network→channel，category、tags 按原值。S02 仍为 `openaffiliate:slug`，commit、350 文件、Git 树及可选 PyYAML 校验不变。无经核实的逐项连接证据，不建映射表，不跨两条时间线比较 |
 | S03 核验与时间 | verified 原布尔独立保留，lastVerifiedAt→verified_at，updatedAt→updated_at，createdAt 留 raw，不以本地采集时间补缺。verified 非 true 时保留允许的原始报价和条款，下面的业务条款字段全部 UNKNOWN，reason=unverified，不用核验日期反推布尔。身份、分类、状态和来源日期独立处理 |
-| S03 费率 | commission 对象的 mode 决定报价形态。percentage 的 value 按百分点，flat 为主货币单位并要求 currency。tiered、hybrid 只按 mode 和非空 rate 原文入复合值；rate 为数字时（OpenAPI 允许 string|number）转为十进制文本保留。mode=unknown、单值缺数值、复合缺原文或固定额缺币种均为 UNKNOWN。type 为 tiered/hybrid 或原文有区间、上限、分档、附加门槛时，单值降为 conditional，保留 rate，无可用原文则 UNKNOWN。不从 rate 提取最高值 |
+| S03 费率 | commission 对象的 mode 决定报价形态。percentage 的 value 按百分点，flat 为主货币单位并要求 currency。tiered、hybrid 只按 mode 和非空 rate 原文入复合值；rate 为数字时（OpenAPI 允许 string|number）转为十进制文本保留。mode=unknown、单值缺数值、复合缺原文或固定额缺币种均为 UNKNOWN。type 为 tiered/hybrid 或原文有区间、上限、分档、附加门槛时，单值降为 conditional，保留 rate，无可用原文则 UNKNOWN。rate 文本为单值格式时必须与结构化 value 数值一致，不一致同样降为 conditional 保留原文，不采信冲突数值。不从 rate 提取最高值 |
 | S03 条件 | commission.type 为 one-time/recurring 分别映射 false/true，tiered、hybrid、缺失为 UNKNOWN。duration、conditions 原文对应同名字段，缺期限不推终身。commissionDuration、commissionConditions 为顶层别名，主键缺失才回退，同在须一致。仅当 type 明确为 one-time 或 recurring 且 conditions 去首尾空白、忽略大小写后完整等于 `per sale` 时取 event=sale，保留原条件。其余 event=UNKNOWN，不能以 recurring 或网络名称推断 |
 | S03 其他条款 | cookieDays→cookie_days，approval→approval，restrictions 按原顺序，空数组 UNKNOWN。payout.minimum 和 currency→payout 主单位，两项缺一为 UNKNOWN，0 有效。payout.conditions 非空时原文和金额留 raw、门槛为 UNKNOWN，不拿不同限制下的金额比涨跌。approvalTime、payout 的 methods/frequency/conditions 留 raw，payoutMethods 是 methods 别名，沿用同一回退和冲突规则 |
 | S03 状态 | 只接受活动目录。status=active 取 OBSERVED ACTIVE，status_evidence 的 quote 为实际状态词，附条目 URL、同刻 observed_at 和版本。statusNote、statusCheckedAt 如有分存为证据，不从备注推断关闭。缺状态为 UNKNOWN，显式非活动或未知枚举视为范围/版本不符。缺席、404 和抓取失败均不生成 CLOSED。已有完整行有明确关闭证据时仍按契约 2 处理 |
+
+**S03 固定额核对。** 单值文本含三位币种代码时须与结构化 `currency` 一致。明确的 €、£ 分别核对 EUR、GBP。原文无币种提示时仍要求结构化币种。数值相同但明示币种矛盾时保留原始两份证据，佣金降为 `conditional`，筛选待核，前后变化不可比。仅核对固定格式，不解释自由文本或换汇。历史比较见[契约 2](contract-v2.md#报价监测与历史比较)。
+
+**第 61 步目标 AC-78。** 对 `$` 只做兼容性核对，不用它补币种或默认 USD。首批兼容代码约定为 USD、CAD、AUD、NZD、HKD、SGD。结构化币种缺失仍为 UNKNOWN。已有币种但不在兼容表中时保留原文，按 conditional 待核，不推断实际币种。符号、文本代码和结构化代码同时出现时须全部相容，例如 `$50 EUR` 与 EUR 仍待核，`$50 CAD` 与 CAD 可按加元比较。此表仅约束带 `$` 的固定额格式。新采和受支持的历史复核共用此规则。
 
 S03 列表统一声明覆盖 merchant、website、signup_url、channel、category、tags、verified、verified_at、updated_at、commission、recurring、duration、conditions、event、cookie_days、approval、payout、restrictions、program_status。所列可选字段逐行缺失、空或未核时为 UNKNOWN。未列字段及详情为 NOT_COVERED。空目录保留请求配置与空 ID 集，不造字段事实。覆盖快照按实际种类进入 observation_occurrences，商家只作身份文本。旧 search 等仍取最新整行，history、events、signals、check 按契约 2 逐字段取证。
 
@@ -129,7 +133,7 @@ S03 列表统一声明覆盖 merchant、website、signup_url、channel、categor
 
 ### 每源事务、持久化和恢复
 
-沿用 [Schema 4](schema-4.md)、修订规则 5 和 [store.write_db](../src/affiliate_radar/store.py)。**成功事实只认已提交的 collection_batches。** [batch_metadata](../src/affiliate_radar/monitoring.py) 只接受 SUCCESS 且限制顶层键，不能塞入失败批次。使用已有 `schema_meta(key,value)`，每轮一条 `sync.v1.run.<递增序号>` 规范 JSON。序号在写锁内按整数递增，作为 run_id，禁止按墙钟或随机 ID 判先后。
+沿用 [Schema 4](schema-4.md) 和 [store.write_db](../src/affiliate_radar/store.py)。当前实现为修订规则 7（第 59 步为 6，第 60 步升至 7）。**成功事实只认已提交的 collection_batches。** [batch_metadata](../src/affiliate_radar/monitoring.py) 只接受 SUCCESS 且限制顶层键，不能塞入失败批次。使用已有 `schema_meta(key,value)`，每轮一条 `sync.v1.run.<递增序号>` 规范 JSON。序号在写锁内按整数递增，作为 run_id，禁止按墙钟或随机 ID 判先后。
 
 - 轮次记录选中/跳过及原因、尝试的通道和 ID、执行进度、请求统计、HTTP 摘要和安全失败。成功项以 batch_id 替代运行中标记，另记批次无法提供的执行统计（含 inserted、duplicates、conflicts、finished_at）。成功范围、版本、时间、总数、覆盖和成员从被引批次读取。不另存最后成功、聚合结果或目录副本。读取时核对批次存在、attempt_id、源、版本、结果和范围相符。无对应轮次的 import、fetch、collect 和 check 批次不能伪装成同步。
 - 准入后，按规范化库路径对相邻 `.sync.lock` 持有非阻塞独占 flock 至整轮结束，复用 [checks.locked](../src/affiliate_radar/checks.py) 的保留锁文件做法。符号链接解析到同一路径，已有多硬链接库拒绝写入。另一同步进程退出 3、零请求。只读 status 不取写锁，单个 SQLite 读事务返回同一已提交快照。

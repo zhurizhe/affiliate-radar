@@ -87,18 +87,42 @@ def major(minor, code):
     return minor if code == "JPY" else Decimal(minor) / Decimal(100)
 
 
+def duration_value(commission, terms):
+    months = commission.get("duration_months")
+    if months is not None:
+        return f"{months} months"
+    if re.fullmatch(r"\s*\d+(?:\.\d+)?%\s+lifetime\s*", terms, re.IGNORECASE):
+        # Only the explicit agreed format is trusted; other mentions stay in terms as UNKNOWN.
+        return "lifetime"
+    return None
+
+
+def reinterpret(observation):
+    """Recompute duration from stored raw evidence under current rules; no stored body rewrite."""
+    if observation.get("version") not in ("v1", LIST_SHA):
+        return {}
+    stored = observation.get("duration")
+    if not (isinstance(stored, dict) and stored.get("state") == "OBSERVED"):
+        return {}
+    raw = observation.get("raw")
+    if not isinstance(raw, dict):
+        return {}
+    commission = raw.get("commission")
+    conditions = observation.get("conditions")
+    if not (isinstance(commission, dict) and isinstance(conditions, dict)
+            and conditions.get("state") == "OBSERVED"):
+        return {}
+    if not any(name in commission for name in ("type", "percent", "amount", "currency", "duration_months")):
+        return {}
+    duration = duration_value(commission, conditions["value"])
+    return {"duration": {"state": "OBSERVED", "value": duration} if duration else {"state": "UNKNOWN"}}
+
+
 def convert(p, lic, version, when, detail=False):
     c, terms = p["commission"], p["terms"]
     partial = "on some products" in terms.lower()
     recurring = {"state": "UNKNOWN", "reason": "partial products"} if partial else c["recurring"]
-    months = c.get("duration_months")
-    if months is not None:
-        duration = f"{months} months"
-    elif re.search(r"\blifetime\b", terms, re.IGNORECASE) and not re.search(
-            r"\b(?:not|no|never|non)[\s-]+lifetime\b", terms, re.IGNORECASE):
-        duration = "lifetime"
-    else:
-        duration = None
+    duration = duration_value(c, terms)
     require(c["type"] in ("percent", "fixed"), "commission mode")
     if partial or terms.lower().startswith("up to"):
         fee = dict(mode="conditional", rate=terms)

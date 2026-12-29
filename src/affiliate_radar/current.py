@@ -18,9 +18,22 @@ def recurrence_warning(row):
     return None
 
 
+def effective_row(row):
+    """Apply in-memory historical reinterpretation before latest-plan filtering."""
+    from .events import reinterpret
+    overrides = reinterpret(row)
+    if not overrides:
+        return row
+    result = dict(row)
+    for field, box in overrides.items():
+        result[field] = box
+    return result
+
+
 def current(rows):
     latest = {}
     for row in rows:
+        row = effective_row(row)
         key = identifier(row)
         versions = latest.get(key)
         time = row["observed_at"]

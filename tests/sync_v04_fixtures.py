@@ -1,7 +1,8 @@
-"""Public synthetic inputs from the frozen AC-49–67 examples. No product imports."""
+"""Public synthetic sync inputs and independent acceptance targets. No product imports."""
 from copy import deepcopy
 import json
 
+TARGET_RULE = "7"  # AC-74. Schema 4, recompute rule-6 databases as well.
 T1 = "2026-01-10T00:00:00.000000Z"
 T2 = "2026-01-11T00:00:00.000000Z"
 T3 = "2026-01-12T00:00:00.000000Z"

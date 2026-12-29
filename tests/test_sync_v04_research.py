@@ -293,6 +293,33 @@ class Research(SyncCase):
         self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
         self.assertEqual(s.latest(f.U_ID)["observation"]["commission"], {"state": "UNKNOWN", "reason": "unverified"})
 
+    def test_ac67d_quote_change_is_not_lost_when_another_field_also_changes(self):
+        s = self.scenario()
+        for at, value, category in ((f.T1, 80, "backup"), (f.T2, 70, "cloud")):
+            item = dict(f.O_U, category=category,
+                        commission=dict(f.O_U["commission"], value=value, rate=f"{value}%"))
+            s.sync(f.O, at=at, grant="synthetic", wire=[f.o(item)])
+        rows = s.cli("signals", "--event", "field_changed", "--id", f.U_ID, offline=True)["rows"]
+        self.assertEqual(sorted((row["event"]["field"], row["event"]["reason"]) for row in rows),
+                         [("category", "text_only"), ("quote", "text_only")])
+        quote = next(row["event"] for row in rows if row["event"]["field"] == "quote")
+        self.assertEqual((quote["before"]["value"]["value"]["commission"]["value"],
+                          quote["after"]["value"]["value"]["commission"]["value"]), (80, 70))
+        self.assertEqual((quote["before"]["observed_at"], quote["after"]["observed_at"]), (f.T1, f.T2))
+        self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
+
+    def test_ac67e_same_instant_quote_conflict_blocks_the_next_numeric_change(self):
+        s = self.scenario()
+        s.sync(f.O, at=f.T1, grant="synthetic", wire=[f.o(f.O_A)])
+        s.sync(f.O, at=f.T2, grant="synthetic", wire=[f.o(f.O_A)])
+        s.sync(f.O, at=f.T2, grant="synthetic",
+               wire=[f.o(dict(f.O_A, commission=dict(f.O_A["commission"], rate="30")))])
+        s.sync(f.O, at=f.T3, grant="synthetic", wire=[f.o(f.open_fee(50))])
+        changes = [event for event in s.events("--id", f.O_ID) if event["field"] == "commission"]
+        self.assertEqual([(event["observed_at"], event["reason"], event["comparable"], event["delta"])
+                          for event in changes], [(f.T3, "quote_conflict", False, None)])
+        self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
+
     def test_ac67_later_klibon_list_does_not_clear_historical_detail(self):
         s = self.scenario()
         # Start before T1 so the second request, after the 510 ms wait, lands at T1.
@@ -307,7 +334,7 @@ class Research(SyncCase):
         self.assertIn("payout", v1["field_coverage"])
         self.assertNotIn("payout", v2["field_coverage"])
         self.assertEqual((v1["observation_kind"], v2["observation_kind"]), ("detail", "list"))
-        self.assertEqual([event for event in s.events() if event["field"] == "payout"], [])
+        self.assertEqual([event for event in s.events() if event["field"] in ("payout", "restrictions", "quote")], [])
         listing = s.cli("search", "--payout-max", "25", "EUR", "--status", "all", offline=True)
         result, = listing["rows"]
         self.assertEqual((result["id"], result["status"]), (f.K_ID, "review"))

@@ -1,4 +1,6 @@
 .venv/
+.DS_Store
+.workbuddy/
 __pycache__/
 *.egg-info/
 *.sqlite*

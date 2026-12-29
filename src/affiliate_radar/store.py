@@ -12,7 +12,7 @@ from .monitoring import EXTENSIONS, batch_metadata
 
 SCHEMA_VERSION = 4
 # Marker for the per-field evidence attribution rule.
-RULE_VERSION = "5"
+RULE_VERSION = "7"
 STATUS_FIELDS = ("program_status",)
 
 

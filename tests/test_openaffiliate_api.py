@@ -307,7 +307,8 @@ class OpenAffiliateAPI(SyncCase):
                 s = self.scenario()
                 item = dict(f.O_A, payout=payout, approvalTime="2 days", restrictions=["Rule B", "Rule A"])
                 reply = f.o(item)
-                reply["wire"] = reply["wire"].replace('"value":30', '"value":30.1234567890123456789')
+                reply["wire"] = (reply["wire"].replace('"value":30', '"value":30.1234567890123456789')
+                                 .replace('"rate":"30%"', '"rate":"30.1234567890123456789%"'))
                 self.collect(s, [reply])
                 a = s.latest(f.O_ID)["observation"]
                 observed(self, a, payout=expected, restrictions=["Rule B", "Rule A"],
@@ -410,6 +411,21 @@ class OpenAffiliateAPI(SyncCase):
         self.assertEqual([(event["comparable"], event["reason"], event["delta"], event["direction"]) for event in changes],
                          [(False, "composite_rate", None, None)])
         self.assertEqual(s.cli("export-signals", *f.UP, "--output", s.work / "rises.csv", offline=True)["written"], 0)
+
+    def test_ac58b_rate_text_must_match_structured_value_before_trusting_it(self):
+        s = self.scenario()
+        for at, item in ((f.T1, f.O_A),
+                         (f.T2, dict(f.O_A, commission=dict(f.O_A["commission"], value=50, rate="30%")))):
+            s.sync(f.O, at=at, grant="synthetic", wire=[f.o(item)])
+        latest = s.latest(f.O_ID)["observation"]
+        self.assertEqual(latest["commission"], {"state": "OBSERVED", "value": {"mode": "conditional", "rate": "30%"}})
+        self.assertEqual(latest["raw"]["commission"]["value"], 50)
+        shortlist = s.cli("search", "--percent-min", "50", "--status", "all", offline=True)
+        self.assertEqual(shortlist["counts"], {"match": 0, "review": 1, "exclude": 0})
+        changes = [event for event in s.events("--id", f.O_ID) if event["field"] == "commission"]
+        self.assertEqual([(event["comparable"], event["reason"], event["delta"], event["direction"])
+                          for event in changes], [(False, "composite_rate", None, None)])
+        self.assertEqual(s.cli("signals", *f.UP, offline=True)["rows"], [])
 
     def test_price_changes_use_corroborated_event_without_inventing_new_rises(self):
         s = self.scenario()

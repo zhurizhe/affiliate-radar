@@ -110,10 +110,10 @@ RADAR_LOG_DIR=/ABSOLUTE/PATH/radar-data/logs \
 
 ## Scope and status
 
-- **Local candidate 0.2.0rc1, unreleased.** Source uses [Schema 4](docs/schema-4.md) and revision rule 5. v0.4 is a work-plan version; the package version is unchanged.
+- **Local candidate 0.2.0rc1, unreleased.** Source uses [Schema 4](docs/schema-4.md) and revision rule 7. v0.4 is a work-plan version; the package version is unchanged.
 - Supported: macOS and Linux with Python 3.11+, local SQLite, POSIX shell for the timer examples. No native Windows promise, no background service, no cursor-based incremental sync, no cloud sync.
 - Dual-source real-data acceptance (AC-69) was run on 2026-12-28 UTC against both live directories on an independent new database: default dual, each single source, repeat dual, status, search, compare and export all exited 0 with matching per-source counts. See the [permission ledger](docs/phase-0/sources.md) and the [development journal](docs/dev-journal-v0.4.md).
-- Design and evidence: [requirements](docs/requirements.md), [product flow](docs/product.md), [sync contract](docs/contract.md), [test plan](docs/test-plan.md), [test cases](docs/test-cases.md), [v0.4 handoff](docs/handoff-v0.4.md).
+- Design and evidence: [requirements](docs/requirements.md), [product flow](docs/product.md), [sync contract](docs/contract.md), [test plan](docs/test-plan.md), [test cases](docs/test-cases.md), [v0.4 handoff (step 64)](docs/handoff-v0.4-step64.md).
 
 The tool is not a shared production affiliate database, paid feed or personal portfolio. It does not enroll you in programs, generate sales, post promotions or manage payouts. Public accessibility is not permission to scrape or redistribute; check [source notices](docs/notices.md) before enabling a source.
 

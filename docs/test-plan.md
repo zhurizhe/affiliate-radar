@@ -22,6 +22,37 @@
 
 按[补充用例](test-cases.md#产品边界补充用例)分别核对历史原文、字段变化、数值筛选与导出。先用不带方向和阈值的规则检查是否漏掉变化，再核对数值规则有无误报。名称相似或文本相近不作为语义等价的标准。用同一输入重放验证去重，修复时保留 AC-31、AC-66、AC-67 的保守比较与跨期断点。另核对每日脚本实际传入的离线状态，以及批次声明与入库成员能否相互印证。不得把既有套件通过数算作补充用例的通过证据。
 
+### 第 60 步定向复测
+
+在开源仓根目录执行以下命令。先核对[新增测试](test-cases.md#第-60-步报价监测回归)能检出第 59 步的问题。实现时保留失败断言，依次验证单值与币种、历史比较、逐项去重与覆盖，再核对规则升级和重放。
+
+```sh
+PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest -v \
+  -k ac56b -k ac58b -k ac63 -k ac66 -k ac67 -k ac71 -k tests.test_quote_monitoring \
+  tests.test_klibon_sync tests.test_openaffiliate_api tests.test_sync_v04_research \
+  tests.test_sync_v04_transactions tests.test_quote_monitoring
+```
+
+2026-12-28 对第 59 步工作树实跑 32 个方法。20 个通过，12 个失败，含子用例共 18 处断言失败，无运行错误。新增 11 个方法中，币种一致与历史单值两个对照通过，另 9 个检出了预期差异。已有 3 个方法仅在规则版本断言失败，实际 6、目标 7。实现后应全部通过，再跑全量离线回归。此处使用合成旧观察和临时数据库，不代表真实库已迁移。
+
+2026-12-28 第 60 步实现后，上述 32 个方法全部通过；全量离线回归 **358/358 PASS**（unittest 175.319 秒），旧库摘要不变。
+
+### 第 61 步定向复测
+
+在开源仓根目录运行。只测[报价证据用例](test-cases.md#第-61-步报价证据回归)时可用 `PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest -v tests.test_quote_evidence`。含第 60 步对照的完整定向命令如下。
+
+```sh
+PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest -v \
+  -k ac56b -k ac58b -k ac63 -k ac66 -k ac67 -k ac71 \
+  -k tests.test_quote_monitoring -k tests.test_quote_evidence \
+  tests.test_klibon_sync tests.test_openaffiliate_api tests.test_sync_v04_research \
+  tests.test_sync_v04_transactions tests.test_quote_monitoring tests.test_quote_evidence
+```
+
+第 60 步工作树、规则 7、合成输入。实跑 45 个方法，用时 35.271 秒。原有 32 个全部通过，新增 13 个中 4 个通过、9 个失败。unittest 分别记录子用例，共计 16 处断言失败，无运行错误。五组缺陷均已复现。保留失败断言，后续实现应使 45 个方法全部通过，再跑全量离线回归。本轮未更改生产代码或升级实际数据库。
+
+2026-12-29 第 61 步实现后，同一命令 45 个方法全部通过（32.195 秒）；全量离线回归 **371/371 PASS**（162.296 秒），旧库 `../research/v02/list13.sqlite3` SHA-256 前后不变。规则号保持 7，未迁移数据。
+
 ## Schema 4 · 历史验证顺序
 
 以下保留 Schema 4 当时的验收安排。按[工作交接](handoff-schema-4.md)复跑，记录现有通过项与预期失败，禁止将失败改成跳过、预期失败标记或临时接受两个版本。关联[存储设计](schema-4.md)、[用例 AC-42 至 AC-48](test-cases.md)和[自动化测试](../tests/test_schema4.py)。
@@ -110,3 +141,25 @@
 2. PASS 表示全部适用断言通过，FAIL 表示观察不符，BLOCKED 表示缺少必要前提，NOT_TESTED 表示未执行。分步断言单独记，不能提前给跨步骤整例标 PASS。功能失败返回责任步骤修正，重测失败项、相邻路径和受影响的研究任务。
 3. 候选包须通过全部 M1 必测及发布检查。断网执行本地部分，另核对同一实现的联网记录。打包或修复改变受测行为时重新构建并复测。任何数据丢失、错误合并、错误归零、权限泄漏、离线路径中断或许可未定都阻止交付建议。
 4. 25 单独报告软件验收、研究价值和后续投入建议。未验证环境与未支持来源明确列出。候选包合格不授予公开发布权限，也不能证明能申请或获得收益。
+
+### 第 62 步复核缺陷复测
+
+在开源仓根目录执行：
+
+```sh
+PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest -v tests.test_quote_evidence
+PYTHONPATH=src RADAR_OFFLINE=1 RADAR_LEGACY_TEST_DB="$PWD/../research/v02/list13.sqlite3" python3.11 -B -m unittest discover -s .
+```
+
+2026-12-29 第 62 步修复后：`test_quote_evidence` **20/20 PASS**（13.385 秒）；相关模块定向 **116/116 PASS**（38.530 秒，1 个既有跳过）；全量离线 **378/378 PASS**（171.627 秒），旧库 `../research/v02/list13.sqlite3` SHA-256 前后均为 `bfaafb58…`。候选包 `../local-builds/step62/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip` 全新 venv 离线安装核验通过。
+
+### 第 63 步验收反例复测
+
+在开源仓根目录执行：
+
+```sh
+PYTHONPATH=src RADAR_OFFLINE=1 python3.11 -B -m unittest -v tests.test_quote_evidence
+PYTHONPATH=src RADAR_OFFLINE=1 RADAR_LEGACY_TEST_DB="$PWD/../research/v02/list13.sqlite3" python3.11 -B -m unittest discover -s .
+```
+
+2026-12-29 第 63 步修复后：`test_quote_evidence` **24/24 PASS**（19.024 秒）；相关模块定向 **120/120 PASS**（51.199 秒，1 个既有跳过）；全量离线 **382/382 PASS**（211.490 秒），旧库 SHA-256 前后均为 `bfaafb58…`。候选包 `../local-builds/step63/AffiliateRadar-0.2.0rc1-macos-arm64-py311.zip` 全新 venv 离线安装核验通过。

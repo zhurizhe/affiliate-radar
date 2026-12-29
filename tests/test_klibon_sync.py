@@ -231,6 +231,18 @@ class KlibonSync(SyncCase):
         self.assertEqual(record["raw"]["commission"], item["commission"])
         self.assertEqual(record["raw"]["kind"], None)
 
+    def test_ac56b_ambiguous_lifetime_sentences_stay_unknown_with_original_terms(self):
+        for index, terms in enumerate(("15% recurring, not a lifetime commission",
+                                       "15% recurring, lifetime commissions are not available")):
+            with self.subTest(terms=terms):
+                s = self.scenario()
+                item = dict(f.K_A, terms=terms, commission=dict(f.K_A["commission"], recurring=True))
+                self.collect(s, [f.k(item)])
+                record = s.latest(f.K_ID)["observation"]
+                observed(self, record, commission={"mode": "percent", "amount": 15}, recurring=True,
+                         duration=None, conditions=terms)
+                self.assertEqual(record["raw"]["commission"], item["commission"])
+
     def test_partial_schema_and_invalid_known_values_abort_the_entire_source(self):
         s = self.scenario()
         self.collect(s, [BASE_PAGE])
