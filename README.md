@@ -100,6 +100,8 @@ RADAR_LOG_DIR=/ABSOLUTE/PATH/radar-data/logs \
 - Two syncs against the same database never overlap: the later one exits 3, writes `sync: sync_busy` to its own log and sends zero requests.
 - Sync and saved-rule checks are two separate actions. `examples/check-cron.sh` still runs `check` on its own timer and is unchanged.
 
+**Row-level identity quarantine (online `sync` only).** After a complete, validated directory response, conflicting identities are quarantined with old/new evidence; good records and quarantine commit atomically. `PARTIAL` still exits 3; `last_attempt.rejected_count/rejected` explain the gap, and `last_success` stays the prior complete directory. No false removal or closure is inferred. An all-rejected directory retains rejection evidence but is `FAILED`. Other validation or storage failures still roll back the source. Standard imports remain strict. Back up the database before upgrading: older binaries cannot read newer partial receipts.
+
 ### Backup, restore and troubleshooting
 
 - Stop sync before copying; then copy the single `research.sqlite3` file (no `-wal`/`-shm` sidecars are left after a run). Restore by copying it back. Sync state lives inside the same database.

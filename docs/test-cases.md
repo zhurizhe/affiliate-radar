@@ -296,7 +296,7 @@ AC-49 至 AC-68 除注明的旧库、授权原件与连续执行外，每例用�
 | AC-61 | AR-28 | 分别单选 K0、O0 建首批。另连续给 O、F、O0、O0，逐轮查状态和历史 | 首个空批 SUCCESS/0，三数均 0、完整、无观察、absent_ids=null。连续四次 absent_ids 依次为 null、null、[openaffiliate-api:A, openaffiliate-api:U]、[]。第 3、4 次各推进成功，仍保留 2 条旧观察和初见，关闭 0 |
 | AC-62 | AR-28 | 双源时在 K 请求中启动同库第二进程和只读 status。另分别在 O 写观察后提交前注入异常、强制结束进程，或在 K 提交后 O 开始前、O 提交后输出前结束。重启查状态再启动新同步 | 竞争者退出 3、零请求，读者见 INCOMPLETE，K RUNNING、O PENDING。O 异常整源回滚，PARTIAL、仅 K 一批。崩溃在 O 提交前或 K 完成后时仅 K 成功且轮次 INCOMPLETE，只读不修复。下次持锁先将旧 O 分别记 FAILED/interrupted 或 NOT_STARTED，旧轮 PARTIAL。两源提交后即使无 stdout 仍是 SUCCESS，旧批次各一，不补发旧请求 |
 | AC-63 | AR-29 | AC-47 的 0/2/3/4 副本、已有 check 状态与 pending，先查状态再同步 K。另注入备份失败、迁移中断、损坏轮次记录或悬空批次引用，复测 AC-35a、AC-48 | 无记录时先见 NEVER。首次写后为 Schema 4 和修订规则 7，仅需迁移或重算时先备份，可恢复原件。旧正文、历史修订和规则文件保留。重复同步不重复升级。备份或迁移失败退出 3，零请求，原库可读。损坏不可当 NEVER。sync 不改检查游标与 pending，旧空目录和报告恢复维持原预期 |
-| AC-64 | AR-29 | 先有合成历史行 openaffiliate:A，再同步 K、O。另以原 S02 授权目录验证历史 importer、错误版本与树变动。对 T1 原批次和关系精确重放，再于 T2 同值抓取。最后改 O 第二行 U 的已知商家或渠道。另改 K 同 slug 的计划 URL | 合成库含 klibon:A、openaffiliate:A、openaffiliate-api:A、openaffiliate-api:U 四个 ID。A 不跨源产生变化。原 importer 仍需核准 commit 和 350 文件树，改版或改树拒绝。O 原批重放 inserted=0、duplicates=2，关系及修订不增。T2 新批 inserted=2、条款变化 0。U 冲突整源回滚，第一行也不残留。K 错误接续拒绝，保留原身份 |
+| AC-64 | AR-29 | 先有合成历史行 openaffiliate:A，再同步 K、O。另以原 S02 授权目录验证历史 importer、错误版本与树变动。对 T1 原批次和关系精确重放，再于 T2 同值抓取。最后改 O 第二行 U 的已知商家或渠道。另改 K 同 slug 的计划 URL | 合成库含 klibon:A、openaffiliate:A、openaffiliate-api:A、openaffiliate-api:U 四个 ID。A 不跨源产生变化。原 importer 仍需核准 commit 和 350 文件树，改版或改树拒绝。O 原批重放 inserted=0、duplicates=2，关系及修订不增。T2 新批 inserted=2、条款变化 0。U 冲突时隔离 U，第一行正常提交，报告 PARTIAL；K 错误接续隔离，保留原身份。唯一冲突行全拒绝为 FAILED，同批多条有合格行时仅提交合格子集；拒绝记录不进入缺席比较 |
 
 ### 离线研究、调度与交付
 
@@ -322,3 +322,10 @@ AC-49 至 AC-68 除注明的旧库、授权原件与连续执行外，每例用�
 - AC-81：同刻两条真实报价的冲突按实际观察版本保留组合，JSON 与 CSV 不再出现交叉组合出的不存在报价。
 
 修复后 `test_quote_evidence` **24/24 PASS**，相关模块定向 **120/120 PASS**（1 个既有跳过），全量离线 **382/382 PASS**（211.490 秒），旧库摘要不变；规则号保持 7，未迁移数据。
+
+
+### 2027-01-02 · 单条身份冲突隔离新增验收
+
+- AC-64 更新：分别以商家变化、网络变化及 Klibon URL 变化验证只隔离冲突项，旧观察和身份不变、合格项正常落库、PARTIAL/3 和持久状态一致。双源一成功一部分成功仍 PARTIAL。
+- 新增：同一目录两条网络冲突且有两条正常记录，规范化返回数=提交数+隔离数；隔离旧/新值保留，完整覆盖基线不推进。全拒绝为 FAILED，但保留隔离证据，业务数据不变。下一完整轮对比上次完整成功而非部分成员；部分不造缺席或关闭。注入数据库写失败时合格子集和隔离证据同回滚。
+- 原有重复 ID、截断、分页、非法字段、权限失败、并发、断电、旧库迁移及普通 import 严格校验继续通过原用例。

@@ -722,7 +722,42 @@ def _revise(db, plans, prior):
     set_meta(db, "revision_count", _count(db, "signal_revisions"))
 
 
-def write_db(path, rows, new, batch=None, _capture=None, *, _before_commit=None):
+def _partition_directory(db, rows, batch, check_source_url=False):
+    """Only called inside the writer transaction, after full wire validation.
+
+    Quarantine identity mismatches, not arbitrary validation or storage errors.
+    The accepted subset and rejection evidence commit together.
+    """
+    accepted, rejected = [], []
+    for row in rows:
+        key = identifier(row)
+        known = db.execute("SELECT merchant,channel,market FROM plans WHERE id=?", (key,)).fetchone()
+        incoming = identity(row)
+        old, new = {}, {}
+        if known:
+            for field, before, after in zip(("merchant", "channel", "market"), known, incoming):
+                if before and after and before != after:
+                    old[field], new[field] = before, after
+            if check_source_url:
+                for (body,) in db.execute("SELECT body FROM observations WHERE id=? ORDER BY observed_at,body", (key,)):
+                    previous = decode(body)["source_url"]
+                    if previous != row["source_url"]:
+                        old["source_url"], new["source_url"] = previous, row["source_url"]
+                        break
+        if old:
+            rejected.append(dict(id=key, reason="identity_conflict", old=old, new=new))
+        else:
+            accepted.append(row)
+    if not rejected:
+        return rows, batch
+    coverage = dict(batch["list_coverage"], ids=sorted(row["source_id"] for row in accepted),
+                    complete=False, count=len(accepted), failed_count=len(rejected))
+    partial = batch_metadata(dict(batch, outcome="PARTIAL", list_coverage=coverage,
+                                  rejected=sorted(rejected, key=lambda r: r["id"])))
+    return accepted, partial
+
+
+def write_db(path, rows, new, batch=None, _capture=None, *, _before_commit=None, _quarantine_identity=False):
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE")
@@ -747,6 +782,15 @@ def write_db(path, rows, new, batch=None, _capture=None, *, _before_commit=None)
             backup_locked(path, backup)
         recompute_all = needs_work and _prepare_rebuild(db, old_version)
 
+        if _quarantine_identity:
+            require(batch is not None and batch["outcome"] == "SUCCESS" and batch["scope"].get("listing")
+                    == "complete_identity_validation", "quarantine requires a complete directory")
+            rows, batch = _partition_directory(db, rows, batch, check_source_url=batch["source"] == "klibon")
+        elif batch is not None and batch["outcome"] == "PARTIAL":
+            # An exact replay may reference a previously committed partial batch; an
+            # external import cannot manufacture new quarantine provenance.
+            require(db.execute("SELECT 1 FROM collection_batches WHERE batch_id=?", (batch["batch_id"],)).fetchone(),
+                    "partial batch requires sync provenance")
         preexisting_batch = False
         if batch is not None:
             existing = db.execute("SELECT body FROM collection_batches WHERE batch_id=?",
@@ -807,6 +851,8 @@ def write_db(path, rows, new, batch=None, _capture=None, *, _before_commit=None)
         conflicts = sum(bool(plan["conflicts"]) for plan in snapshot(db, touched))
         result = {"input": len(rows), "inserted": inserted, "duplicates": len(rows) - inserted,
                   "conflicts": conflicts}
+        if _quarantine_identity and batch["outcome"] == "PARTIAL":
+            result.update(rejected_count=len(batch["rejected"]), rejected=batch["rejected"])
         if _capture is not None:
             _capture.update(capture_snapshot(db))
         if _before_commit is not None:
@@ -814,7 +860,7 @@ def write_db(path, rows, new, batch=None, _capture=None, *, _before_commit=None)
         return result
 
 
-def save(path, rows, *, batch=None, _capture=None, _before_commit=None):
+def save(path, rows, *, batch=None, _capture=None, _before_commit=None, _quarantine_identity=False):
     require(rows or batch is not None, "empty input")
     require(batch is not None or not any("observation_kind" in row for row in rows), "observation kind requires batch coverage")
     if batch is not None:
@@ -828,7 +874,7 @@ def save(path, rows, *, batch=None, _capture=None, _before_commit=None):
                 require(kind in batch.get("field_coverage", {}), "batch field coverage missing")
                 if "program_status" in row:
                     require("program_status" in batch["field_coverage"][kind], "status outside field coverage")
-    return _save_validated(path, rows, batch, _capture, _before_commit)
+    return _save_validated(path, rows, batch, _capture, _before_commit, _quarantine_identity)
 
 
 def prepare_sync(path, start_run):
@@ -836,12 +882,12 @@ def prepare_sync(path, start_run):
     return _save_validated(path, [], None, None, start_run)
 
 
-def _save_validated(path, rows, batch, _capture, _before_commit):
+def _save_validated(path, rows, batch, _capture, _before_commit, _quarantine_identity=False):
     if path.exists():
-        return write_db(path, rows, False, batch, _capture, _before_commit=_before_commit)
+        return write_db(path, rows, False, batch, _capture, _before_commit=_before_commit, _quarantine_identity=_quarantine_identity)
     with TemporaryDirectory(dir=path.parent) as tmp:
         staged = Path(tmp) / "new.sqlite3"
-        result = write_db(staged, rows, True, batch, _capture, _before_commit=_before_commit)
+        result = write_db(staged, rows, True, batch, _capture, _before_commit=_before_commit, _quarantine_identity=_quarantine_identity)
         os.link(staged, path)
         return result
 

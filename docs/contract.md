@@ -27,7 +27,7 @@
 | 输入变化 | 决定 |
 | --- | --- |
 | demo:A、other:A 均无市场，或 Pine 的 A/B/C 分属 N1 US、N2 US、N1 GB | 分别为两个、三个计划。M1 无跨源自动合并。不同报价必须另给 ID |
-| 同 ID 未知市场或渠道后获明确 US/N1 | 保留旧观察，新观察可提供身份约束。后来的未知仍未知。迟到 GB、改渠道或不同商家名称与已确认身份矛盾，整批回滚。仅 OBSERVED 值约束身份，名称、渠道忽略大小写与首尾空白 |
+| 同 ID 未知市场或渠道后获明确 US/N1 | 保留旧观察，新观察可提供身份约束。后来的未知仍未知。迟到 GB、改渠道或不同商家名称与已确认身份矛盾，标准导入整批回滚（完整在线 sync 的单条冲突隔离见下文）。仅 OBSERVED 值约束身份，名称、渠道忽略大小写与首尾空白 |
 | 00:00Z、08:00+08:00 内容与出处相同 | 规范化后只记一次。同日 00:01Z 更新。12 日未知、11 日迟到 25%，仍为未知 |
 | 同时同值不同出处 | 两个版本，一个计划，无字段冲突。出处、说明、版本、原始元数据不单独构成值冲突 |
 | 12 日同刻未知与 20% | 最新两版均保留，按字段的状态和值判冲突。佣金筛选待核，标签仍能匹配。数组依原顺序比较。输出 versions 为最新完整观察数组，按规范 JSON 排序，冲突字段列入 conflicts |
@@ -71,7 +71,7 @@
 | RADAR_OFFLINE=1、显式源未启用或无可选源 | 2，stderr 报 offline、停用原因或 no_enabled_source。不建库、不取锁、不写尝试、不请求 |
 | 默认选择 | 固定 Klibon → OpenAffiliate，选择准入时已启用且许可齐备者。停用源为 SKIPPED，给出原因，不计分母。单源命令另一源为 NOT_SELECTED |
 | 争锁、建库、结构检查或备份失败 | 3，安全诊断，未启动轮次不发请求、不覆盖已有尝试。输出错误也返回 3，已提交事实以库为准 |
-| 已启动 | 所选全部成功 SUCCESS 为 0。至少一源成功且有失败 PARTIAL、全失败 FAILED 均为 3。单源只会整源成功或失败。能继续安全写库时下一源照常执行 |
+| 已启动 | 所选全部成功 SUCCESS 为 0。至少一源成功且有失败 PARTIAL、全失败 FAILED 均为 3。单源目录完整但存在局部身份冲突时，合格子集可提交为 PARTIAL；全拒绝为 FAILED。能继续安全写库时下一源照常执行 |
 
 复用 [Grant](../src/affiliate_radar/sources.py)，按通道、版本、用途、有效期和在线许可判定。S01 用 LIVE。S03 独立在线授权 `LIVE_OPENAFFILIATE`，**默认启用**：依据官网 About 的数据可用于自有产品声明与 README 的 MIT 声明，授予读取、本地留存与本机研究（`read`/`retain`/`research`），不含再分发（`distribute` 未授予）。本项目只分发代码与合成示例，不随仓分发真实数据；每个使用者在自己的库中留存。授权缺失、版本不符、离线或撤回时仍拒绝。无命令行强制开关。测试授权仅限隔离合成输入。S02 ARCHIVE、S01 冻结文件许可均不能代替在线授权。
 
@@ -85,11 +85,11 @@
 | --- | --- |
 | 顶层 | `format_version=1, mode, as_of, run_id, selected, outcome, sources`。mode 为 sync/status。status 取同库最近启动的一轮，selected 为该轮按序选中的通道名。无轮次时 run_id=null、selected 为空、outcome=NEVER |
 | sources 的两项（顺序固定） | `source, plan_source, enabled, disabled_reason, result, skip_reason, last_attempt, last_success, stale`。source 为命令通道，plan_source 为计划前缀。启用情况按当前权限计算，与临时离线开关无关。result 为本轮该源结果，未有轮次为 NEVER。skip_reason 仅本轮跳过时非空。last_attempt 和 last_success 按本源实际尝试顺序取完整尝试摘要，无则 null |
-| 尝试摘要 | `run_id, attempt_id, batch_id, source_version, scope, scope_revision, started_at, finished_at, observed_at, outcome, requests, bytes, total, received, unique, inserted, duplicates, conflicts, list_complete, detail_requested, field_coverage, absent_ids, http, failure`。scope=directory，scope_revision=1。每轮、每源尝试、每个成功批次各有独立 ID。观察取完整目录最后一页接收完成时间，整源一致，等于批次 completed_at。finished_at 为尝试终结时点。来源更新和核验时间随单项观察从 history 查询 |
+| 尝试摘要 | `run_id, attempt_id, batch_id, source_version, scope, scope_revision, started_at, finished_at, observed_at, outcome, requests, bytes, total, received, unique, inserted, duplicates, conflicts, list_complete, detail_requested, field_coverage, absent_ids, http, failure`。scope=directory，scope_revision=1。每轮、每源尝试、每个已提交批次（完整或部分）各有独立 ID。观察取完整目录最后一页接收完成时间，整源一致，等于批次 completed_at。finished_at 为尝试终结时点。来源更新和核验时间随单项观察从 history 查询 |
 | 计数与证据 | requests 含重试，bytes 为实际读取的正文字节。total 为首个有效总数，received 为已解码目录数组项数之和，unique 为其中合法不同 slug 数。未读到页时 total=null、received=unique=0。成功时三数相等且 inserted+duplicates=received，沿用正文计数和冲突定义。batch_id 关联 list_coverage.pages、实际 ID、字段覆盖和 history。detail_requested=0。空目录也保留完整批次，条目数均 0，无观察 |
-| 失败 | `failure={stage,code,offset}`，阶段取 permission/request/response/cache/pagination/validation/identity/commit/interrupted，offset 无关时 null，code 为固定安全类别。成功时 failure=null。失败时无成功 batch_id、observed_at 和 field_coverage，list_complete=false，inserted=duplicates=0，conflicts=null。保留已确认计数。中断无法复原的计数和终结时点用 null |
+| 失败 | `failure={stage,code,offset}`，阶段取 permission/request/response/cache/pagination/validation/identity/commit/interrupted，offset 无关时 null，code 为固定安全类别。成功时 failure=null。普通失败（非已提交全拒绝目录）时无成功 batch_id、observed_at 和 field_coverage，list_complete=false，inserted=duplicates=0，conflicts=null。保留已确认计数。中断无法复原的计数和终结时点用 null |
 
-最近一轮的 result 取 SUCCESS、FAILED、RUNNING、PENDING、NOT_STARTED、SKIPPED 或 NOT_SELECTED。仅 RUNNING、SUCCESS 和 FAILED 构成实际尝试。RUNNING 的终结字段和未落库的计数为 null，failure 也为 null。运行中或留有未终结项时聚合 INCOMPLETE，不假称进程仍活着。每源 stale 仅衡量最后成功采集距 as_of 是否 **≥ 86400 秒**，无成功或时钟回退至采集前为 null。已有失败不改变 status 本身的退出码。
+最近一轮的 result 取 SUCCESS、PARTIAL、FAILED、RUNNING、PENDING、NOT_STARTED、SKIPPED 或 NOT_SELECTED。仅 RUNNING、SUCCESS、PARTIAL 和 FAILED 构成实际尝试。RUNNING 的终结字段和未落库的计数为 null，failure 也为 null。运行中或留有未终结项时聚合 INCOMPLETE，不假称进程仍活着。每源 stale 仅衡量最后成功采集距 as_of 是否 **≥ 86400 秒**，无成功或时钟回退至采集前为 null。已有失败不改变 status 本身的退出码。
 
 ### 请求、完整性与缓存
 
@@ -109,7 +109,7 @@
 
 以下映射限于来源明确给出的值与已约定的格式。文本模式可提示待核，未匹配模式不证明报价无附加条件。多档报价不能截取一档当通用费率，包含 `lifetime` 的否定句也不能确认终身有效。无法通过确定性映射确认时保留获准原文，相关结论留为未知或待核。已知实现差距见[补充用例](test-cases.md#产品边界补充用例)。
 
-沿用 `model.normalize`、TOKEN、日期、链接、有限十进制数和字段状态。已知键类型错误、负金额、非法日期、带凭据的证据链接、冲突别名或身份冲突导致整源失败。忽略新增的无关字段。raw 只保留允许的源事实和比较依据，保留空值、零、原单位及原条件，禁止整行透传、执行 agentPrompt、抓取 logo、营销页或外链。许可对象含名称、证据 URL、署名和修改声明。
+沿用 `model.normalize`、TOKEN、日期、链接、有限十进制数和字段状态。已知键类型错误、负金额、非法日期、带凭据的证据链接、冲突别名导致整源失败。在线 sync 在整目录通过网络、结构及字段校验后，按下述隔离契约处理单条身份冲突；常规 import、fetch 等原严格契约不变。忽略新增的无关字段。raw 只保留允许的源事实和比较依据，保留空值、零、原单位及原条件，禁止整行透传、执行 agentPrompt、抓取 logo、营销页或外链。许可对象含名称、证据 URL、署名和修改声明。
 
 | 范围 | 固定映射与覆盖 |
 | --- | --- |
@@ -131,11 +131,19 @@ S03 列表统一声明覆盖 merchant、website、signup_url、channel、categor
 
 相同正文、同刻、同出处重放不增观察，完全相同的批次与关系重放也不增关系和修订。新抓取时间允许新观察，同值不增业务事件。可比佣金必须满足原有 event、产品、条件、循环与期限依据。两端无计费事件时只能报不可比，不能为了展示差额虚构 sale。只比较同源、同版本、同范围的相邻成功目录，`absent_ids` 为前次 ID 减本次 ID 的排序结果，使用完整计划 ID。无可比前批、失败或未完成返回 null。缺席不删行、不造未知观察或关闭事件。
 
+### 单条身份冲突隔离（2027-01-02 修订）
+
+- 仅已完成整目录获取、许可、分页、唯一标识及字段校验的在线 `sync` 启用隔离。标准输入、独立采集和旧导入维持严格身份约束；不放松 `store.add`。在同一 SQLite `BEGIN IMMEDIATE` 中读取既有身份，对商家、已知渠道、市场以及 Klibon 既有来源 URL 不一致的记录隔离。只隔离确定的身份冲突；其他校验失败、权限撤销、结构/分页不完整、提交或存储异常仍整源回滚。
+- 隔离证据和合格观察、关系、修订、批次及运行回执同进同退。批次 `outcome=PARTIAL`，`list_coverage.complete=false`；`ids/count` 仅接受记录，`requested_count/total` 为完整返回数，`failed_count` 为隔离数，原始页信息保留。`rejected` 列表含完整 ID、固定 `identity_conflict` 原因、冲突字段旧/新值；不保存整行未许可原文或凭据，不覆盖旧观察。接受 + 拒绝构成完整返回 ID 集。
+- 有合格行的源 `result=PARTIAL`，无合格行且有隔离记录的源 `result=FAILED`；均有已提交隔离批次引用、`last_attempt.rejected_count/rejected`、`inserted+duplicates+rejected_count=received`，`failure` 为安全身份分类。整轮存在部分成功则 PARTIAL/3；全拒绝或全失败为 FAILED/3；只有全量成功为 SUCCESS/0。普通失败仍无批次、无提交数据。
+- 不推进该源最后完整成功、完整缺席比较基线或完整覆盖变化；`absent_ids=null`。合格记录真实更新，隔离记录保留上次可信值，状态不能被误判为关闭、下架或新商家。下一次完整成功仍与上一完整成功比较；部分批次同样按实际接受观察提供字段证据。拒绝记录可回查复核。外部导入不得创建部分批次；已有批次精确回放不凭空制造观察或隔离证据。
+- Schema 4 表布局和历史完整批次不变，新增部分批次元数据与同步回执字段；旧版程序不能正确读取新部分回执。部署前备份数据库，回退旧代码须配套使用备份并保留新库作恢复证据。
+
 ### 每源事务、持久化和恢复
 
-沿用 [Schema 4](schema-4.md) 和 [store.write_db](../src/affiliate_radar/store.py)。当前实现为修订规则 7（第 59 步为 6，第 60 步升至 7）。**成功事实只认已提交的 collection_batches。** [batch_metadata](../src/affiliate_radar/monitoring.py) 只接受 SUCCESS 且限制顶层键，不能塞入失败批次。使用已有 `schema_meta(key,value)`，每轮一条 `sync.v1.run.<递增序号>` 规范 JSON。序号在写锁内按整数递增，作为 run_id，禁止按墙钟或随机 ID 判先后。
+沿用 [Schema 4](schema-4.md) 和 [store.write_db](../src/affiliate_radar/store.py)。当前实现为修订规则 7（第 59 步为 6，第 60 步升至 7）。**成功事实只认已提交的 collection_batches。** [batch_metadata](../src/affiliate_radar/monitoring.py) 接受 SUCCESS 和仅在线同步产生的 PARTIAL 子集且限制顶层键，不能塞入未验证的失败批次。使用已有 `schema_meta(key,value)`，每轮一条 `sync.v1.run.<递增序号>` 规范 JSON。序号在写锁内按整数递增，作为 run_id，禁止按墙钟或随机 ID 判先后。
 
-- 轮次记录选中/跳过及原因、尝试的通道和 ID、执行进度、请求统计、HTTP 摘要和安全失败。成功项以 batch_id 替代运行中标记，另记批次无法提供的执行统计（含 inserted、duplicates、conflicts、finished_at）。成功范围、版本、时间、总数、覆盖和成员从被引批次读取。不另存最后成功、聚合结果或目录副本。读取时核对批次存在、attempt_id、源、版本、结果和范围相符。无对应轮次的 import、fetch、collect 和 check 批次不能伪装成同步。
+- 轮次记录选中/跳过及原因、尝试的通道和 ID、执行进度、请求统计、HTTP 摘要和安全失败。成功项以 batch_id 替代运行中标记；已提交的部分或全拒绝目录另带明确 result，另记批次无法提供的执行统计（含 inserted、duplicates、conflicts、finished_at）。成功范围、版本、时间、总数、覆盖和成员从被引批次读取。不另存最后成功、聚合结果或目录副本。读取时核对批次存在、attempt_id、源、版本、结果和范围相符。无对应轮次的 import、fetch、collect 和 check 批次不能伪装成同步。
 - 准入后，按规范化库路径对相邻 `.sync.lock` 持有非阻塞独占 flock 至整轮结束，复用 [checks.locked](../src/affiliate_radar/checks.py) 的保留锁文件做法。符号链接解析到同一路径，已有多硬链接库拒绝写入。另一同步进程退出 3、零请求。只读 status 不取写锁，单个 SQLite 读事务返回同一已提交快照。
 - 首次写尝试前复用 store 的建库和迁移路径。无库时在临时库建立有效空 Schema 4 和首轮记录再原子发布。旧 0/2/3 或需重算的 4 先在写锁内备份，再迁移并登记轮次，失败回滚。该准备事务独立于采集，故首次网络失败可留下有效空库或已备份升级的库和失败记录。原有完整 4 仅增元数据，无 DDL、无额外迁移。禁止用公开 import 空批伪造初始化。
 - 所选项初始 PENDING。每源开始前短事务写 RUNNING 和新 attempt_id，网络等待不持 SQLite 写锁。响应整批验证后走 `ingest → save → write_db`。在现有 BEGIN IMMEDIATE 内增加仅供同步的提交前操作，在修订和计数得到后校验本次运行身份、权限并写入批次引用。观察、关系、有效修订、批次和引用同进同退。提交后才报告成功。不得先提交采集再补标成功，也不能用现有内存 _capture 代替持久写入。

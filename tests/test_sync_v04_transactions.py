@@ -409,14 +409,89 @@ class Compatibility(SyncCase):
                          {"input": 2, "inserted": 0, "duplicates": 2, "conflicts": 0})
         self.assertEqual(s.facts(), before)
 
-    def test_ac64_identity_conflict_in_later_row_or_klibon_url_rejects_whole_source(self):
-        for channel, response in [(f.O, f.o(f.open_fee(50), dict(f.O_U, name="Different Elm"))),
-                                  (f.O, f.o(f.open_fee(50), dict(f.O_U, network="Other"))),
-                                  (f.K, f.k(dict(f.K_A, url="https://klibon.com/programs/other")))]:
-            with self.subTest(source=channel, response=response):
+    def test_ac64_identity_conflicts_quarantine_only_bad_records(self):
+        for channel, response, rejected, good in [
+            (f.O, f.o(f.open_fee(50), dict(f.O_U, name="Different Elm")), f.U_ID, f.O_ID),
+            (f.O, f.o(f.open_fee(50), dict(f.O_U, network="Other")), f.U_ID, f.O_ID),
+            (f.K, f.k(dict(f.K_A, url="https://klibon.com/programs/other"),
+                      dict(f.K_A, slug="B", name="New", url="https://klibon.com/programs/B")), f.K_ID, "klibon:B")]:
+            with self.subTest(source=channel, rejected=rejected):
                 s = self.scenario()
                 first, _ = s.sync(grant="synthetic", wire=[f.k(f.K_A), f.o(f.O_A, f.O_U)])
-                initial = s.facts()
-                r, trace = s.sync(channel, grant="synthetic", wire=[response], at=f.T2, outcome="FAILED")
-                s.failed(r, channel, stage="identity", last_success=source_of(first, channel)["last_success"], trace=trace)
-                self.assertEqual(s.facts(), initial)
+                old = s.latest(rejected)
+                baseline = source_of(first, channel)["last_success"]
+                report, trace = s.sync(channel, grant="synthetic", wire=[response], at=f.T2, outcome="PARTIAL")
+                source = source_of(report, channel)
+                attempt = source["last_attempt"]
+                self.assertEqual(source["result"], "PARTIAL")
+                self.assertEqual(source["last_success"], baseline)
+                self.assertEqual((attempt["received"], attempt["inserted"], attempt["rejected_count"],
+                                  attempt["list_complete"], attempt["absent_ids"]), (2, 1, 1, False, None))
+                self.assertEqual([x["id"] for x in attempt["rejected"]], [rejected])
+                self.assertEqual(s.latest(rejected), old)
+                self.assertEqual(s.latest(good)["observation"]["observed_at"], f.T2)
+                self.assertEqual(rows(s.db, "SELECT id FROM batch_observations WHERE batch_id=?", (attempt["batch_id"],)), [(good,)])
+                self.assertEqual(s.status(at=f.T2, grant="synthetic"), dict(report, mode="status"))
+
+    def test_all_conflicts_keep_history_and_record_quarantine(self):
+        s = self.scenario()
+        first, _ = s.sync(f.O, wire=[f.o(f.O_A, f.O_U)])
+        old = s.facts()
+        report, _ = s.sync(f.O, at=f.T2, wire=[f.o(dict(f.O_A, network="Other"),
+                                                   dict(f.O_U, network="Other"))], outcome="FAILED")
+        source = source_of(report, f.O)
+        attempt = source["last_attempt"]
+        self.assertEqual(source["result"], "FAILED")
+        self.assertEqual(source["last_success"], source_of(first, f.O)["last_success"])
+        self.assertEqual((attempt["inserted"], attempt["rejected_count"], attempt["absent_ids"]), (0, 2, None))
+        self.assertEqual(s.facts()["observations"], old["observations"])
+        self.assertEqual(s.facts()["signal_revisions"], old["signal_revisions"])
+        self.assertEqual(s.status(at=f.T2), dict(report, mode="status"))
+
+    def test_partial_does_not_advance_complete_absence_baseline(self):
+        s = self.scenario()
+        first, _ = s.sync(f.O, wire=[f.o(f.O_A, f.O_U)])
+        second, _ = s.sync(f.O, at=f.T2, wire=[f.o(f.open_fee(50), dict(f.O_U, network="Other"))], outcome="PARTIAL")
+        self.assertEqual(source_of(second, f.O)["last_attempt"]["absent_ids"], None)
+        third, trace = s.sync(f.O, at=f.T3, wire=[f.o(f.open_fee(50), f.O_U)])
+        s.success(third, f.O, [f.O_ID, f.U_ID], f.T3, absent=[], trace=trace)
+        self.assertEqual([row["event"] for row in s.cli("events", offline=True)["rows"] if row["event"]["type"] == "closed"], [])
+
+    def test_two_channel_conflicts_keep_other_rows_and_report_full_evidence(self):
+        s = self.scenario()
+        v = dict(f.O_U, slug="V", name="Other", url="https://example.org/V")
+        first, _ = s.sync(f.O, wire=[f.o(f.O_A, f.O_U, v)])
+        good = dict(f.O_A, slug="W", name="New", url="https://example.org/W")
+        report, _ = s.sync(f.O, at=f.T2, wire=[f.o(f.open_fee(50), dict(f.O_U, network="Other"),
+                            dict(v, network="Direct"), good)], outcome="PARTIAL")
+        a = source_of(report, f.O)["last_attempt"]
+        self.assertEqual((a["total"], a["inserted"], a["rejected_count"]), (4, 2, 2))
+        self.assertEqual([(x["id"], x["old"], x["new"]) for x in a["rejected"]],
+                         [(f.U_ID, {"channel": "n1"}, {"channel": "other"}),
+                          ("openaffiliate-api:V", {"channel": "n1"}, {"channel": "direct"})])
+        self.assertEqual(a["absent_ids"], None)
+        batch, = rows(s.db, "SELECT body FROM collection_batches WHERE batch_id=?", (a["batch_id"],))
+        data = json.loads(batch[0]); self.assertFalse(data["list_coverage"]["complete"])
+        self.assertEqual(data["list_coverage"]["ids"], ["A", "W"])
+        from affiliate_radar.browse import coverage_changes
+        batches = [json.loads(x[0]) for x in rows(s.db, "SELECT body FROM collection_batches")]
+        self.assertEqual(coverage_changes(batches), [])
+        self.assertEqual(s.status(at=f.T2), dict(report, mode="status"))
+
+    def test_partial_write_error_rolls_back_valid_rows_and_quarantine(self):
+        s = self.scenario()
+        first, _ = s.sync(f.O, wire=[f.o(f.O_A, f.O_U)])
+        initial = s.facts()
+        failed, _ = s.sync(f.O, at=f.T2, wire=[f.o(f.open_fee(50), dict(f.O_U, network="Other"))],
+                           outcome="FAILED", hook=dict(point="o_observation", action="error"))
+        s.failed(failed, f.O, stage="commit", last_success=source_of(first, f.O)["last_success"])
+        self.assertEqual(s.facts(), initial)
+
+    def test_partial_source_plus_successful_source_reports_partial(self):
+        s = self.scenario()
+        first, _ = s.sync(grant="synthetic", wire=[f.k(f.K_A), f.o(f.O_A, f.O_U)])
+        report, _ = s.sync(grant="synthetic", at=f.T2, wire=[f.k(f.K_A),
+                            f.o(f.open_fee(50), dict(f.O_U, network="Other"))], outcome="PARTIAL")
+        self.assertEqual(source_of(report, f.K)["result"], "SUCCESS")
+        self.assertEqual(source_of(report, f.O)["result"], "PARTIAL")
+        self.assertEqual(s.status(at=f.T2, grant="synthetic"), dict(report, mode="status"))

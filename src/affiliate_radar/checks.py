@@ -170,7 +170,9 @@ def acquire(db, collection, input_path, batch_path, online, client):
             sources.add(meta["source"])
             scope = dict(collection=collection, source=meta["source"], scope=meta["scope"], scope_revision=meta["scope_revision"])
             list_coverage = meta.get("list_coverage") or {}
-            if list_coverage.get("complete"):
+            if meta.get("outcome") == "PARTIAL":
+                complete = False
+            elif list_coverage.get("complete"):
                 ids = sorted(meta["source"] + ":" + key for key in list_coverage["ids"])
                 complete = True
         return result, ids, complete, scope, captured, sorted(sources)

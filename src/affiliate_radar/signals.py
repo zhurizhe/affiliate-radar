@@ -138,12 +138,15 @@ def coverage_from_snapshot(snapshot, rules):
             continue
         if rules["ids"]:
             linked = set(snapshot.get("links", {}).get(batch["batch_id"], ()))
-            if not linked.intersection(rules["ids"]):
+            affected = linked | {row["id"] for row in batch.get("rejected", [])}
+            if not affected.intersection(rules["ids"]):
                 continue
         coverage = {key: batch.get(key) for key in ("batch_id", "source", "scope", "scope_revision", "started_at", "completed_at", "outcome", "field_coverage")}
         for kind in ("list", "detail"):
             value = batch.get(kind + "_coverage")
             coverage[kind] = {"count": len(value["ids"]), "complete": value["complete"]} if value else None
+        if batch.get("rejected"):
+            coverage["rejected_count"] = len(batch["rejected"])
         result["batches"].append(coverage)
     if result["batches"]:
         result["state"] = "OBSERVED"

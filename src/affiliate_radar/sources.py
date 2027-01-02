@@ -75,7 +75,7 @@ def check_online_grant(grant, source, version, *, status=False):
     return grant
 
 
-def ingest(db, grant, version, read, *, metadata=None, _capture=None, _before_commit=None):
+def ingest(db, grant, version, read, *, metadata=None, _capture=None, _before_commit=None, _quarantine_identity=False):
     grant.check(version)
 
     def checked():
@@ -91,4 +91,4 @@ def ingest(db, grant, version, read, *, metadata=None, _capture=None, _before_co
     rows = batch(items) if items else []
     require(rows or metadata is not None, "empty input")
     grant.check(version)
-    return save(db, rows, batch=metadata, _capture=_capture, _before_commit=_before_commit)
+    return save(db, rows, batch=metadata, _capture=_capture, _before_commit=_before_commit, _quarantine_identity=_quarantine_identity)

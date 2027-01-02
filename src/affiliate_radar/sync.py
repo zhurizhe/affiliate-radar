@@ -102,6 +102,8 @@ def execute_source(path, number, run, name):
         reference = dict(batch_id=directory.batch["batch_id"], attempt_id=started["attempt_id"],
                          http=directory.evidence["http"], finished_at=utc_now(),
                          inserted=counts["inserted"], duplicates=counts["duplicates"], conflicts=counts["conflicts"])
+        if counts.get("rejected_count"):
+            reference["result"] = "PARTIAL" if counts["input"] else "FAILED"
         committed = transition(db, number, run, name, reference)
 
     try:

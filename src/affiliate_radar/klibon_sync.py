@@ -157,7 +157,8 @@ def persist(db, directory, *, record_success=None):
     try:
         permission_for(directory.grant)
         return sources.ingest(db, directory.grant, VERSION, lambda: iter(directory.rows),
-                              metadata=directory.batch, _before_commit=check_commit)
+                              metadata=directory.batch, _before_commit=check_commit,
+                              _quarantine_identity=record_success is not None)
     except DirectoryFailure as error:
         error.evidence = directory.evidence
         raise

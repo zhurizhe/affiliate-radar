@@ -51,14 +51,16 @@ def extensions(row, observed_at):
 def batch_metadata(value):
     require(isinstance(value, dict), "batch metadata")
     allowed = {"batch_id", "attempt_id", "source", "source_version", "scope", "scope_revision",
-               "started_at", "completed_at", "outcome", "list_coverage", "detail_coverage", "field_coverage"}
+               "started_at", "completed_at", "outcome", "list_coverage", "detail_coverage", "field_coverage", "rejected"}
     require(not set(value).difference(allowed), "batch metadata fields")
     result = dict(value)
     for field in ("batch_id", "source"):
         require(text(result.get(field)), "batch " + field)
     for field in ("attempt_id", "source_version"):
         require(result.get(field) is None or text(result[field]), "batch " + field)
-    require(result.get("outcome") == "SUCCESS", "only successful batches may import observations")
+    partial = result.get("outcome") == "PARTIAL"
+    require(result.get("outcome") in ("SUCCESS", "PARTIAL"), "batch outcome")
+    require(partial == ("rejected" in result), "batch rejected records")
     require(isinstance(result.get("scope"), dict) and result["scope"], "batch scope")
     require(type(result.get("scope_revision")) is int and result["scope_revision"] > 0, "batch scope_revision")
     for field in ("started_at", "completed_at"):
@@ -71,7 +73,31 @@ def batch_metadata(value):
         require(isinstance(coverage, dict) and isinstance(coverage.get("ids"), list)
                 and all(text(x) for x in coverage["ids"])
                 and len(set(coverage["ids"])) == len(coverage["ids"])
-                and coverage.get("complete") is True, "batch " + field)
+                and coverage.get("complete") is (not partial or field != "list_coverage"), "batch " + field)
+    if partial:
+        coverage = result.get("list_coverage")
+        rejected = result["rejected"]
+        require(isinstance(coverage, dict) and isinstance(rejected, list) and rejected,
+                "partial directory evidence")
+        ids = coverage["ids"]
+        rejected_ids = []
+        for row in rejected:
+            require(isinstance(row, dict) and set(row) == {"id", "reason", "old", "new"}
+                    and row["reason"] == "identity_conflict" and text(row["id"])
+                    and row["id"].startswith(result["source"] + ":"), "rejected identity")
+            fields_old, fields_new = row["old"], row["new"]
+            require(isinstance(fields_old, dict) and isinstance(fields_new, dict)
+                    and fields_old.keys() == fields_new.keys() and fields_old
+                    and set(fields_old) <= {"merchant", "channel", "market", "source_url"}
+                    and all(text(fields_old[k]) and text(fields_new[k]) and fields_old[k] != fields_new[k]
+                            for k in fields_old), "rejected identity fields")
+            rejected_ids.append(row["id"].split(":", 1)[1])
+        require(ids == sorted(ids) and rejected_ids == sorted(set(rejected_ids))
+                and not set(ids).intersection(rejected_ids)
+                and coverage.get("count") == len(ids)
+                and coverage.get("failed_count") == len(rejected)
+                and coverage.get("requested_count") == coverage.get("total") == len(ids) + len(rejected),
+                "partial directory counts")
     fields = result.get("field_coverage", {})
     require(isinstance(fields, dict) and not set(fields).difference({"list", "detail"}), "field_coverage")
     for kind, names in fields.items():

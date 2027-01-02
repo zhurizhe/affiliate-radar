@@ -116,6 +116,10 @@ def coverage_changes(raw):
     first_time = min((batch.get("completed_at") or "" for batch in ordered), default=None)
     previous = {}
     for batch in ordered:
+        if batch.get("outcome") == "PARTIAL":
+            # Quarantined rows are present upstream but not accepted observations.
+            # Keep the complete membership baseline intact.
+            continue
         source = batch["source"]
         prior = previous.get(source)
         at = batch.get("completed_at")
@@ -167,6 +171,8 @@ def coverage_context(path, sources):
         for kind in ("list", "detail"):
             value = batch.get(kind + "_coverage")
             entry[kind] = {"count": len(value["ids"]), "complete": value["complete"]} if value else None
+        if batch.get("rejected"):
+            entry["rejected_count"] = len(batch["rejected"])
         result["batches"].append(entry)
     if result["batches"]:
         result["state"] = "OBSERVED"

@@ -28,7 +28,7 @@ def disabled_reason(adapter):
 
 
 def result(item):
-    return "SUCCESS" if "batch_id" in item else item["result"]
+    return item.get("result", "SUCCESS") if "batch_id" in item else item["result"]
 
 
 def selected(run):
@@ -45,7 +45,7 @@ def outcome(run):
     successes = states.count("SUCCESS")
     if successes == len(states):
         return "SUCCESS"
-    return "PARTIAL" if successes else "FAILED"
+    return "PARTIAL" if successes or "PARTIAL" in states else "FAILED"
 
 
 def count(value):
@@ -79,8 +79,14 @@ def success_batch(db, adapter, item):
         scope["page_size"] = adapter.PAGE_SIZE
     coverage = batch["list_coverage"]
     ids = coverage["ids"]
+    rejected = batch.get("rejected", [])
+    partial = batch["outcome"] == "PARTIAL"
+    state = result(item)
+    require(state == (("PARTIAL" if ids else "FAILED") if partial else "SUCCESS"), "sync batch outcome")
+    rejected_ids = [row["id"].split(":", 1)[1] for row in rejected]
+    require(all(TOKEN.fullmatch(slug) for slug in rejected_ids), "sync rejected identity")
     require(batch["scope"] == scope and coverage["requested"] == "full_directory"
-            and coverage["total"] == coverage["count"] == len(ids)
+            and coverage["total"] == len(ids) + len(rejected) and coverage["count"] == len(ids)
             and ids == sorted(ids) and all(TOKEN.fullmatch(slug) for slug in ids)
             and batch["detail_coverage"]["ids"] == [] and batch["field_coverage"]["detail"] == []
             and "list" in batch["field_coverage"], "sync batch scope")
@@ -93,7 +99,8 @@ def success_batch(db, adapter, item):
             "sync write counts")
     responses = [e for e in item["http"] if e["status"] == 200]
     require(responses and responses[-1]["received_at"] == batch["completed_at"]
-            and [e["offset"] for e in responses] == [p["offset"] for p in coverage["pages"]],
+            and [e["offset"] for e in responses] == [p["offset"] for p in coverage["pages"]]
+            and sum(p["count"] for p in coverage["pages"]) == coverage["total"],
             "sync response mismatch")
     return batch
 
@@ -107,13 +114,15 @@ def attempt(db, adapter, run_id, item, previous):
         else:
             require(set(item) == {"result"}, "sync selection")
         return None
-    require(state in ("SUCCESS", "FAILED", "RUNNING") and TOKEN.fullmatch(item["attempt_id"]), "sync attempt")
+    require(state in ("SUCCESS", "FAILED", "RUNNING", "PARTIAL") and TOKEN.fullmatch(item["attempt_id"]), "sync attempt")
     summary = dict(run_id=run_id, attempt_id=item["attempt_id"], batch_id=None, source_version=adapter.VERSION,
                    scope="directory", scope_revision=1, outcome=state, observed_at=None, finished_at=None,
                    requests=None, bytes=None, total=None, received=None, unique=None, inserted=None,
                    duplicates=None, conflicts=None, list_complete=None, detail_requested=0,
                    field_coverage=None, absent_ids=None, http=None, failure=None)
-    if state != "SUCCESS":
+    committed = "batch_id" in item
+    if not committed:
+        require(state != "PARTIAL" and state != "SUCCESS", "sync missing batch")
         summary["started_at"] = instant(item["started_at"])
         keys = {"result", "attempt_id", "started_at"}
         if state == "RUNNING":
@@ -136,17 +145,25 @@ def attempt(db, adapter, run_id, item, previous):
     check_http(item["http"])
     summary.update(finished_at=instant(item["finished_at"]), http=item["http"], requests=len(item["http"]),
                    bytes=sum(e["bytes"] or 0 for e in item["http"]))
-    if state == "SUCCESS":
-        require(set(item) == {"batch_id", "attempt_id", "http", "finished_at", "inserted", "duplicates", "conflicts"},
-                "sync reference")
+    if committed:
+        keys = {"batch_id", "attempt_id", "http", "finished_at", "inserted", "duplicates", "conflicts"}
+        require(set(item) == (keys if state == "SUCCESS" else keys | {"result"}), "sync reference")
         batch = success_batch(db, adapter, item)
         ids = set(batch["list_coverage"]["ids"])
-        if adapter.SOURCE in previous:
-            summary["absent_ids"] = [adapter.SOURCE + ":" + slug for slug in sorted(previous[adapter.SOURCE] - ids)]
-        previous[adapter.SOURCE] = ids
-        summary.update(item, started_at=batch["started_at"], observed_at=batch["completed_at"],
-                       total=len(ids), received=len(ids), unique=len(ids), list_complete=True,
+        rejected = batch.get("rejected", [])
+        full = state == "SUCCESS"
+        if full:
+            if adapter.SOURCE in previous:
+                summary["absent_ids"] = [adapter.SOURCE + ":" + slug for slug in sorted(previous[adapter.SOURCE] - ids)]
+            previous[adapter.SOURCE] = ids
+        summary.update({key: value for key, value in item.items() if key != "result"},
+                       started_at=batch["started_at"], observed_at=batch["completed_at"],
+                       total=len(ids) + len(rejected), received=len(ids) + len(rejected),
+                       unique=len(ids) + len(rejected), list_complete=full,
                        field_coverage=batch["field_coverage"])
+        if rejected:
+            summary.update(rejected_count=len(rejected), rejected=rejected,
+                           failure=dict(stage="identity", code="identity_conflict", offset=None))
     return summary
 
 
@@ -197,7 +214,7 @@ def history(db):
                         require(uid not in seen, "duplicate sync identifier")
                         seen.add(uid)
                 state.attempts[name] = entry
-                if entry["batch_id"]:
+                if entry["outcome"] == "SUCCESS":
                     state.successes[name] = entry
         state.number, state.run = number, run
     return state
